@@ -20,7 +20,8 @@
     "memory-tools.mjs",
     "guidance.md",
     "client.js",
-    "docs"
+    "docs/product-design.md",
+    "docs/testing.md"
   ],
   "dsh": {
     "client": {
@@ -48,4 +49,3 @@
   "repository": "github:ChosenEcho/memory-together",
   "homepage": "https://github.com/ChosenEcho/memory-together"
 }
-

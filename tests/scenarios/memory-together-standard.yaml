@@ -1,0 +1,121 @@
+id: memory-together-standard
+title: Memory Together 在官方标准模式注入两工具、自主写入并刷新索引，设置页可查看
+plugins: [memory-together]
+covers: [MT-02, MT-03, MT-04, MT-05, MT-07]
+steps:
+  - say: 你好，我最近开始学钢琴，每周三上一次课。
+    script:
+      - tool: memory_recall
+        args: {query: piano}
+      - tool: memory_write
+        args:
+          operations:
+            - action: replace
+              path: interests.md
+              content: |
+                ## Current understanding
+
+                Learning piano, with a weekly lesson on Wednesday.
+            - action: setMeta
+              path: interests.md
+              description: Learning piano; weekly lesson on Wednesday.
+    expect:
+      system_counts: {"You are a coding agent": 1, "你是「一起探索」的智能伙伴": 0}
+      offered: [memory_recall, memory_write]
+      tools:
+        - name: memory_recall
+          args: {query: piano}
+          result_contains: ['"ok":true', '"results":[]']
+        - name: memory_write
+          result_contains: ['"ok":true', '"indexUpdated":true']
+  - say: 根据你记得的，我有什么兴趣爱好？
+    script:
+      - tool: memory_recall
+        args: {path: interests.md}
+    expect:
+      offered: [memory_recall, memory_write]
+      tools:
+        - name: memory_recall
+          args: {path: interests.md}
+          result_contains: ['"ok":true', 'Learning piano, with a weekly lesson on Wednesday.', 'Learning piano; weekly lesson on Wednesday.']
+  - do:
+      - {new_session: true}
+  - say: 你还记得我的爱好吗？
+    script:
+      - tool: memory_recall
+        args: {query: piano}
+    expect:
+      offered: [memory_recall, memory_write]
+      tools:
+        - name: memory_recall
+          args: {query: piano}
+          result_contains: ['"ok":true', 'interests.md', 'Learning piano']
+  - do:
+      - {click: {role: button, name: 账号菜单}}
+      - {wait: 300}
+      - {click: {role: menuitem, name: 设置, exact: false}}
+      - {wait: 500}
+      - {click: {role: button, name: Memory Together}}
+      - {wait: 900}
+    expect:
+      ui:
+        - {role: heading, name: Memory Together}
+        - {text: 记忆主题}
+        - {text: Learning piano; weekly lesson on Wednesday., exact: false}
+  - do:
+      - {click: {role: button, name: Interests and desires, exact: false}}
+      - {wait: 700}
+    expect:
+      ui:
+        - {role: heading, name: Interests and desires}
+        - {text: Learning piano, with a weekly lesson on Wednesday., exact: false}
+  - do:
+      - {click: {role: button, name: 返回主题}}
+      - {wait: 300}
+      - {click: {role: button, name: 管理}}
+      - {wait: 500}
+    expect:
+      ui:
+        - {role: heading, name: 记忆总开关}
+        - {role: switch, name: 记忆总开关}
+        - {role: heading, name: 清空全部记忆}
+  - do:
+      - {click: {role: switch, name: 记忆总开关}}
+      - {wait: 700}
+    expect:
+      ui:
+        - {text: 记忆已关闭, exact: false}
+  - do:
+      - {click: {role: switch, name: 记忆总开关}}
+      - {wait: 700}
+    expect:
+      ui:
+        - {text: 记忆已开启, exact: false}
+  - do:
+      - {click: {role: button, name: 清空全部记忆}}
+      - {wait: 300}
+    expect:
+      ui:
+        - {text: 确定清空全部记忆吗？此操作无法撤销。, exact: false}
+  - do:
+      - {click: {role: button, name: 取消}}
+      - {wait: 300}
+    expect:
+      ui:
+        - {text: 确定清空全部记忆吗？此操作无法撤销。, exact: false, state: hidden}
+        - {text: 记忆已开启, exact: false}
+  - do:
+      - {click: {role: button, name: 清空全部记忆}}
+      - {wait: 200}
+      - {click: {role: button, name: 确认清空}}
+      - {wait: 800}
+    expect:
+      ui:
+        - {text: 已清空全部记忆，九类主题已回到空白。, exact: false}
+  - do:
+      - {click: {role: button, name: 记忆}}
+      - {wait: 500}
+    expect:
+      ui:
+        - {text: No entries yet., exact: false}
+        - {text: Learning piano; weekly lesson on Wednesday., exact: false, state: hidden}

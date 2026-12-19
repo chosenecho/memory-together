@@ -40,9 +40,9 @@
   - `setMeta`: `{ action:"setMeta", path, name?, description? }`：只更新根文件的标题/描述，至少提供一个字段。
   - `move`: `{ action:"move", from, to }`：移动/重命名子文件或子目录；根文件、`MEMORY.md`、归档、日志不可移动；目标已存在时报 `conflict`。
   - `delete`: `{ action:"delete", path }`：把子文件或子目录移入 `.archive/`（同名冲突用时间戳后缀），返回归档后的路径；根文件不可删除。
-- `listArchive()`：`{ ok:true, items:[{ path, originalPath, kind:"file"|"directory", size? }] }`，`path` 均为 `.archive/...` 相对路径。
-- `restoreArchive(path)`：从 `.archive/...` 恢复；目标已存在时报 `conflict`，缺失时报 `not_found`。
-- `removeArchived(path)`：永久删除一个归档文件或目录。
+- `listArchive()`：`{ ok:true, items:[{ path, originalPath, kind:"file", size }] }`，递归列出归档中的每个叶子文件；`path` 形如 `.archive/relations/family.md`，`originalPath` 为原活动相对路径。
+- `restoreArchive(path)`：按 `listArchive()` 返回的叶子 `path` 恢复文件（必要时重建父目录）；原活动路径已存在时报 `conflict`，归档项缺失时报 `not_found`。
+- `removeArchive(path)`：按 `listArchive()` 返回的叶子 `path`（或归档目录路径）永久删除；不得影响其他归档项。
 - `clearAll()`：删除活动内容与归档，重新初始化九份根模板和索引；保留记忆开关状态；返回 `{ ok:true }`。
 
 文件格式与规则：
@@ -83,17 +83,19 @@
 - 唯一路由：`POST /memory-together/settings`，`auth: "required"`；必须带请求头 `X-Memory-Together-Settings: 1`、合法同源 Origin/Sec-Fetch-Site；请求体 JSON ≤ 4096 字节；只返回 JSON，错误只给稳定错误码（`invalid_request`、`not_found`、`conflict`、`internal` 等）。
 - 动作：`space`、`file-read`、`search`、`archive-list`、`archive-restore`、`archive-delete`、`clear`、`on`、`off`。
   - `space` → `{ enabled, memory: <summary>, archiveCount }`；
-  - `file-read` (`path`) → `{ file: <readActive 结果> }`；
+  - `file-read` (`path`) → `{ file: <readActive 结果> }`；读取失败按错误码返回 HTTP 状态；
   - `search` (`query`) → `store.recall({query})` 的结果；
   - `archive-list` → `{ items }`；
-  - `archive-restore` (`path`) / `archive-delete` (`path`) → 对应 store 结果；
-  - `clear` → 清空后返回 `{ ok:true }` 或最新 space；
-  - `on` / `off` → 设置开关，返回 `{ enabled }` 或最新 space。
+  - `archive-restore` (`path`) → `store.restoreArchive(path)` 的结果；
+  - `archive-delete` (`path`) → `store.removeArchive(path)` 的结果；
+  - `clear` → 清空后返回 `{ ok:true }`；
+  - `on` / `off` → 设置开关，返回 `{ enabled }`（失败时对应错误码）。
+- 客户端在修改类动作后重新请求 `space` 刷新页面。
 - 不提供旧路由、档案、证据、活动动作。
 
 ## `client.js`
 
-- `window.__ModuleLoader__.load({ id: "memory-together", factory(require) { ... } })`，只使用 `require("react")`。
+- `window.__ModuleLoader__.load({ id: "dsh-memory-together", factory(require) { ... } })`，只使用 `require("react")`；loader 模块 id 与 npm 包名一致，避免宿主重复加载时报重复 factory。
 - 只注册 `settings.section`：`id: "memory-together"`、`order: 15`、`label: () => "Memory Together"`；不注册任何对话或会话头部 slot。
 - 经 `/memory-together/settings` 和 `X-Memory-Together-Settings: 1` 调用 API；页面有「记忆」「管理」区域：
   - 记忆：九张主题卡片（标题/description）、点击读取正文、返回、搜索；
