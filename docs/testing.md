@@ -2,7 +2,7 @@
 
 本文定义 Memory Together 的测试分层、入口、判定规则和记录方式。分层沿用 [try-together 的测试约定](https://github.com/ChosenEcho/try-together/blob/main/docs/testing.md)；行为要求见[产品设计与行为规范](product-design.md)，发版检查见[发布清单](https://github.com/ChosenEcho/memory-together/blob/main/RELEASING.md)。
 
-本文只定义“怎么测、怎么判、记什么”，不预填任何实跑结论。每个候选版本的实际状态由验收人在文末的验证记录中填写；没有记录的项目一律按 `unverified` 处理。单元测试通过、剧本回放通过、真实模型观察是三件不同的事，不能互相替代。
+正文定义“怎么测、怎么判、记什么”；每个候选版本的实际结果只记在文末的验证记录中，没有记录或未获授权的项目按 `unverified` 处理。单元测试通过、剧本回放通过、真实模型观察是三件不同的事，不能互相替代。
 
 ## 入口与分层
 
@@ -135,17 +135,20 @@ npm test
 
 ## 验证记录（由 lead 最终填写）
 
-> 由 lead 在最终核实时写入真实结果（验收人按需协助）；下表默认 `unverified`，未填写前按未验证处理，不代表已经运行或通过。
+> 本轮候选代码为 `f675512`（2026-12-19，工作树干净）；以下 L0–L3 与打包记录来自该提交。记录写入本表时只追加验证文档，不改变运行时代码。L4 未获预算授权，保持 `unverified`。
 
 | 层级 / 检查 | 范围与命令 / 入口 | 状态 | 证据（run 编号 / 报告 / 备注） |
 | --- | --- | --- | --- |
-| L0 静态检查 | `node ../try-together/testkit/check_plugin.mjs .` | unverified | 待填写 |
-| L1 `memory-store.test.mjs` | `npm test` | unverified | 待填写 |
-| L1 `memory-tools.test.mjs` | `npm test` | unverified | 待填写 |
-| L1 `runtime.test.mjs` | `npm test` | unverified | 待填写 |
-| L1 `settings.test.mjs` | `npm test` | unverified | 待填写 |
-| L1 `client.test.mjs` | `npm test` | unverified | 待填写 |
-| L2 宿主契约 | try-together testkit（登记后） | unverified | 待填写 |
-| L3 真宿主加剧本模型 | try-together L3 场景（登记后） | unverified | 待填写 |
-| L4 真宿主加真实模型观察 | 授权预算后单独运行；记录模型、用量与 O-01–O-08 观察 | unverified | 待填写 |
-| `npm pack` 清单与旧标识扫描 | 见[发布清单](https://github.com/ChosenEcho/memory-together/blob/main/RELEASING.md) | unverified | 待填写 |
+| L0 静态检查 | `node ../try-together/testkit/check_plugin.mjs .` | pass | `PASS L0 dsh-memory-together@0.1.0`；最终 L0–L3 run `20261219-151356-2580a5`（隔离 testkit，Node 24.16.0，Windows 11） |
+| L1 `memory-store.test.mjs` | `npm test` | pass | 32/32 通过；全量 run `20261219-151356-2580a5`，测试日志 `memory-together-L1.log` |
+| L1 `memory-tools.test.mjs` | `npm test` | pass | 9/9 通过；同上 run；全量合计 83 项通过、0 失败、0 跳过，约 8.3 秒 |
+| L1 `runtime.test.mjs` | `npm test` | pass | 15/15 通过；同上 run；覆盖五预设、chat root、回滚、开关释放/恢复 |
+| L1 `settings.test.mjs` | `npm test` | pass | 9/9 通过；同上 run；覆盖路由守卫、各动作、错误码与清空 |
+| L1 `client.test.mjs` | `npm test` | pass | 13/13 通过；同上 run；覆盖 loader id `dsh-memory-together`、唯一 setting slot、只读与确认流程 |
+| L1 `integration.test.mjs` | `npm test` | pass | 5/5 通过；同上 run；覆盖真实 Store + 工具 + HTTP + runtime 上下文联动、原子失败、清空/归档与打包静态核对 |
+| L2 宿主契约 | try-together testkit（在隔离 testkit 副本登记 `memory-together = "memory-together"` 后运行） | pass | run `20261219-151356-2580a5`，`memory-together/L2` pass；打包产物从候选提交生成，共享 `contract.mjs` 无失败项 |
+| L3 真宿主加剧本模型 | 上述隔离 testkit + 本仓库 `tests/scenarios/` 5 个场景 | pass | run `20261219-151356-2580a5`：`standard`（13 步）、`chat`、`minimal`、`cordis`、`ptc` 全 pass；`mocked=true`、`pageerrors=[]`。`standard` 覆盖设置页阅读、开关、清空取消/确认；归档恢复/永久删除按钮由 L1 设置/集成测试覆盖。 |
+| L4 真宿主加真实模型观察 | 授权预算后单独运行；记录模型、用量与 O-01–O-08 观察 | unverified | 未获得真实模型预算授权，未运行；L1/L3 的剧本结果不能替代真实模型自主行为验证 |
+| `npm pack` 清单与旧标识扫描 | 见[发布清单](https://github.com/ChosenEcho/memory-together/blob/main/RELEASING.md) | pass | 打包 13 个文件符合白名单；旧标识仅命中 README 安装警示（`dsh-explore-together` 两处），其余发布文件零命中；未包含测试与内部稿 |
+
+本次 L2/L3 的完整报告保存在隔离 try-together testkit 副本的 `results/runs/20261219-151356-2580a5/report.json`（工作区 `.scratch/mt-l3/try-together/`），属于本机临时运行证据，不进入发布包。
