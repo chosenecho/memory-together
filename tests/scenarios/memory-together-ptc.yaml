@@ -1,0 +1,20 @@
+id: memory-together-ptc
+title: Memory Together 在官方 PTC 模式通过程序内 tools 绑定调用记忆工具
+plugins: [memory-together]
+covers: [MT-08]
+preset: PTC 模式
+steps:
+  - say: 请通过程序读取我的兴趣记忆文件。
+    script:
+      - tool: run_code
+        args:
+          description: 读取兴趣记忆文件
+          code: |
+            const result = await tools.memory_recall({ path: "interests.md" });
+            inspect(result);
+    expect:
+      system_counts: {"You are a coding agent": 1, "你是「一起探索」的智能伙伴": 0}
+      offered: [run_code]
+      tools:
+        - name: run_code
+          result_contains: ['"ok":true', 'Interests and desires', 'No entries yet.']

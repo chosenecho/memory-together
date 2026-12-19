@@ -1,0 +1,18 @@
+id: memory-together-cordis
+title: Memory Together 在官方创造模式注入两个记忆工具且保持官方角色
+plugins: [memory-together]
+covers: [MT-08]
+preset: 创造模式
+steps:
+  - say: 请读取我的兴趣记忆文件。
+    script:
+      - tool: memory_recall
+        args: {path: interests.md}
+    expect:
+      system_counts: {"You are a coding agent": 1, "You help the user customize DeepSeek Harness itself.": 1, "你是「一起探索」的智能伙伴": 0}
+      offered: [memory_recall, memory_write]
+      tools:
+        - name: memory_recall
+          args: {path: interests.md}
+          result_contains: ['"ok":true', 'Interests and desires', 'No entries yet.']
+
