@@ -149,6 +149,6 @@ npm test
 | L2 宿主契约 | try-together testkit（在隔离 testkit 副本登记 `memory-together = "memory-together"` 后运行） | pass | run `20261219-151356-2580a5`，`memory-together/L2` pass；打包产物从候选提交生成，共享 `contract.mjs` 无失败项 |
 | L3 真宿主加剧本模型 | 上述隔离 testkit + 本仓库 `tests/scenarios/` 5 个场景 | pass | run `20261219-151356-2580a5`：`standard`（13 步）、`chat`、`minimal`、`cordis`、`ptc` 全 pass；`mocked=true`、`pageerrors=[]`。`standard` 覆盖设置页阅读、开关、清空取消/确认；归档恢复/永久删除按钮由 L1 设置/集成测试覆盖。 |
 | L4 真宿主加真实模型观察 | 授权预算后单独运行；记录模型、用量与 O-01–O-08 观察 | unverified | 未获得真实模型预算授权，未运行；L1/L3 的剧本结果不能替代真实模型自主行为验证 |
-| `npm pack` 清单与旧标识扫描 | 见[发布清单](https://github.com/ChosenEcho/memory-together/blob/main/RELEASING.md) | pass | 打包 13 个文件符合白名单；旧标识仅命中 README 安装警示（`dsh-explore-together` 两处），其余发布文件零命中；未包含测试与内部稿 |
+| `npm pack` 清单与旧标识扫描 | 见[发布清单](https://github.com/ChosenEcho/memory-together/blob/main/RELEASING.md) | pass | 打包 13 个文件符合白名单；旧标识仅命中 README 安装警示（旧包名两处），其余发布文件零命中；未包含测试与内部稿 |
 
 本次 L2/L3 的完整报告保存在隔离 try-together testkit 副本的 `results/runs/20261219-151356-2580a5/report.json`（工作区 `.scratch/mt-l3/try-together/`），属于本机临时运行证据，不进入发布包。
