@@ -1,0 +1,51 @@
+{
+  "name": "dsh-memory-together",
+  "version": "0.1.0",
+  "description": "A quiet, self-maintained long-term memory plugin for DeepSeek Harness",
+  "type": "module",
+  "private": false,
+  "icon": "./icons/icon.png",
+  "exports": {
+    ".": "./index.mjs",
+    "./runtime": "./runtime.mjs",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "icons/icon.png",
+    "cordis.patch.yml",
+    "index.mjs",
+    "runtime.mjs",
+    "memory-store.mjs",
+    "memory-tools.mjs",
+    "guidance.md",
+    "client.js",
+    "docs"
+  ],
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-settings-general"
+      ]
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  },
+  "engines": {
+    "node": ">=24",
+    "dsh": ">=0.3.0-rc.4"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2"
+  },
+  "license": "MIT",
+  "repository": "github:ChosenEcho/memory-together",
+  "homepage": "https://github.com/ChosenEcho/memory-together"
+}
+
