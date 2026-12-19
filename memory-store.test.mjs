@@ -426,11 +426,13 @@ test('readActive rejects missing, archived, protected, hidden, escaping and malf
   expectError('notes/../material.md', 'invalid_path', 'parent_segment')
   expectError('material.md/child.md', 'invalid_path', 'protected_root')
 
-  // A path at exactly the 320-code-point limit is structurally valid; the file simply does not exist.
-  const exact = store.readActive(`${'a'.repeat(317)}.md`)
+  // A path at exactly the 320-code-point limit with filesystem-valid segments is structurally valid; the file simply does not exist.
+  const exact = store.readActive(`${'a'.repeat(150)}/${'b'.repeat(166)}.md`)
   assert.equal(exact.ok, false)
   assert.notEqual(exact.error, 'invalid_path')
   assert.equal(exact.error, 'not_found')
+  // A single filename longer than 255 UTF-8 bytes is rejected consistently on every platform.
+  expectError(`${'a'.repeat(253)}.md`, 'invalid_path', 'segment_too_long')
 
   // Archived content is reported as archived, never as active.
   okWrite(store, [{ action: 'delete', path: 'notes/a.md' }])

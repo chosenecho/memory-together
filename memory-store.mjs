@@ -22,6 +22,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
+import { Buffer } from 'node:buffer'
 import { homedir } from 'node:os'
 import path, { posix } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -808,6 +809,9 @@ function validateRelativePath(raw, { requireMarkdown = true } = {}) {
     if (segment.endsWith('.') || segment.endsWith(' ')) {
       throw invalidPathError(raw, 'invalid_segment', 'segments must not end with a dot or space.')
     }
+    if (Buffer.byteLength(segment, 'utf8') > 255) {
+      throw invalidPathError(raw, 'segment_too_long', 'each path segment must be at most 255 UTF-8 bytes for cross-platform filesystem compatibility.')
+    }
   }
   if (requireMarkdown && !raw.endsWith('.md')) {
     throw invalidPathError(raw, 'not_markdown', 'child memory files must use the ".md" extension.')
@@ -849,6 +853,9 @@ function parseArchiveInput(rawPath) {
     }
     if (segment.endsWith('.') || segment.endsWith(' ')) {
       throw new MemoryError('invalid_path', 'Invalid archive path: segments must not end with a dot or space.', { reason: 'invalid_segment' })
+    }
+    if (Buffer.byteLength(segment, 'utf8') > 255) {
+      throw new MemoryError('invalid_path', 'Invalid archive path: each segment must be at most 255 UTF-8 bytes.', { reason: 'segment_too_long' })
     }
   }
   return segments.slice(1).join('/')

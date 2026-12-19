@@ -48,7 +48,7 @@
 文件格式与规则：
 
 - 根文件使用 UTF-8 Markdown 和严格的两字段 front matter，第一行 `---`，包含 `name: "<JSON 字符串>"`、`description: "<JSON 字符串>"`，`---` 后空行加正文。工具从不要求模型手写 front matter。
-- 子文件是任意 UTF-8 Markdown；拒绝空路径、非 `.md`、绝对路径、反斜杠、`..`、空段、以 `.` 开头的段、超出长度或控制字符的路径；根目录外一律拒绝；不跟随符号链接/reparse point（包括 Windows junction）。
+- 子文件是任意 UTF-8 Markdown；拒绝空路径、非 `.md`、绝对路径、反斜杠、`..`、空段、以 `.` 开头的段、超出长度或控制字符的路径；路径总长上限 320 字符，单个路径段不超过 255 UTF-8 字节（跨平台文件系统限制）；根目录外一律拒绝；不跟随符号链接/reparse point（包括 Windows junction）。
 - 生成的 `MEMORY.md` 只包含九个根条目的相对路径、标题和 `description`，不含正文、时间或子文件。真实写入后重建。若索引超过 `LIMITS.index`，报 `index_too_long` 并返回需缩短的条目。
 - 单个根正文/子文件超过 `LIMITS.file` 报 `file_too_long`；全量活动记忆正文总字符数超过 `LIMITS.total` 报 `total_too_long`；超限不静默截断。
 - 一次写入完成后，最终活动树中的相对 `.md` 链接必须能解析到存在的活动文件（或本批新文件）；否则整批失败 `dangling_link`。
