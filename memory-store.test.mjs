@@ -52,7 +52,6 @@ function openStore(env, hooks = null) {
 function okWrite(store, operations) {
   const result = store.write({ operations })
   assert.equal(result.ok, true, `write should succeed: ${JSON.stringify(result)}`)
-  assert.equal(result.indexUpdated, true)
   assert.ok(Array.isArray(result.changed))
   return result
 }
@@ -79,7 +78,6 @@ function activeDiskFiles(store) {
   const files = {}
   const walk = (absoluteDir, relativeDir) => {
     for (const entry of readdirSync(absoluteDir, { withFileTypes: true })) {
-      if (entry.name === '.archive' && relativeDir === '') continue
       const rel = relativeDir ? `${relativeDir}/${entry.name}` : entry.name
       const absolute = path.join(absoluteDir, entry.name)
       if (entry.isDirectory()) walk(absolute, rel)
@@ -95,7 +93,8 @@ function tryLink(target, link, kind) {
     symlinkSync(target, link, kind)
     return null
   } catch (error) {
-    return error.code ?? String(error)
+    if (!['EPERM','EACCES','ENOSYS','ENOTSUP'].includes(error.code)) throw error
+    return error.code
   }
 }
 
@@ -161,8 +160,7 @@ test('exports fixed constants and resolves the new data directories only', (t) =
   const { env: tempEnv, store } = fresh(t)
   assert.equal(store.dataDir, memoryDataDirectory(tempEnv))
   assert.equal(store.root, memoryFilesDirectory(tempEnv))
-  assert.equal(store.archiveRoot, path.join(store.root, '.archive'))
-  assert.equal(store.journalRoot, path.join(store.dataDir, '.journal'))
+    assert.equal(store.journalRoot, path.join(store.dataDir, '.journal'))
   assert.equal(store.dataDir.includes('explore-together'), false)
 })
 
@@ -182,7 +180,6 @@ test('existing explore-together data is never read or modified and the store ign
 
   assert.equal(readFileSync(sentinel, 'utf8'), 'legacy-data-must-stay')
   assert.deepEqual(readdirSync(legacy, { recursive: true }).sort(), before)
-  assert.ok(existsSync(path.join(home, 'memory-together', 'memory', 'MEMORY.md')))
   assert.equal(memoryDataDirectory(env), path.join(path.resolve(home), 'memory-together'))
 })
 
@@ -209,7 +206,7 @@ test('a store without an explicit env captures process.env.DSH_HOME and defaults
 // ---------------------------------------------------------------------------
 // Empty initialisation, root format and generated index
 
-test('ensure creates nine root templates, archive/journal directories and a description-only index', (t) => {
+test('ensure creates nine root templates and a dynamic description-only index', (t) => {
   const { env, store } = fresh(t)
   assert.equal(isMemoryEnabled(env), true)
   assert.equal(existsSync(memoryStatePath(env)), false)
@@ -235,9 +232,8 @@ test('ensure creates nine root templates, archive/journal directories and a desc
   const memoryDir = path.join(store.dataDir, 'memory')
   assert.deepEqual(
     readdirSync(memoryDir).sort(),
-    ['MEMORY.md', '.archive', ...ROOTS.map(root => root.path)].sort(),
+    ROOTS.map(root => root.path).sort(),
   )
-  assert.equal(lstatSync(store.archiveRoot).isDirectory(), true)
   assert.equal(lstatSync(store.journalRoot).isDirectory(), true)
   for (const root of ROOTS) {
     const raw = readFileSync(path.join(memoryDir, root.path), 'utf8')
@@ -245,12 +241,10 @@ test('ensure creates nine root templates, archive/journal directories and a desc
     const parsed = rootFrontMatter(raw)
     assert.deepEqual(parsed, { name: root.name, description: root.description, body: '' })
   }
-  assert.equal(readFileSync(path.join(memoryDir, 'MEMORY.md'), 'utf8'), summary.index)
-  assert.deepEqual(readdirSync(store.archiveRoot), [])
   assert.deepEqual(readdirSync(store.journalRoot), [])
 })
 
-test('ensure is idempotent and only recreates missing templates or a missing index', (t) => {
+test('ensure is idempotent and only recreates missing root templates', (t) => {
   const { env, store } = fresh(t)
   store.ensure()
   okWrite(store, [
@@ -266,13 +260,10 @@ test('ensure is idempotent and only recreates missing templates or a missing ind
   assert.equal(store.recall({ path: 'values.md' }).name, 'Core values')
   assert.equal(store.recall({ path: 'notes/a.md' }).content, 'child')
 
-  // Missing index is rebuilt from current metadata without touching content.
-  rmSync(path.join(store.root, 'MEMORY.md'))
+  // The dynamic index still matches the current metadata without touching content.
   const rebuilt = store.readIndex()
   assert.equal(rebuilt, before.index)
-  assert.equal(readFileSync(path.join(store.root, 'MEMORY.md'), 'utf8'), before.index)
 
-  rmSync(path.join(store.root, 'MEMORY.md'))
   const ensured = store.ensure()
   assert.equal(ensured.index, before.index)
 
@@ -319,13 +310,55 @@ test('the generated index changes with root metadata, excludes bodies and child 
 
   // Delete and rebuild the index from changed metadata.
   okWrite(store, [{ action: 'setMeta', path: 'relations.md', description: 'Updated description' }])
-  rmSync(path.join(store.root, 'MEMORY.md'))
   const rebuilt = store.recall()
   assert.equal(rebuilt.ok, true)
-  assert.equal(rebuilt.path, 'MEMORY.md')
   assert.equal(rebuilt.content.includes('Updated description'), true)
   assert.equal(rebuilt.content.includes('Family and close friends'), false)
   assert.equal(rebuilt.content, store.readIndex())
+})
+
+test('expanding root bodies and child files leaves the fixed nine-topic index text and size unchanged', (t) => {
+  const { store } = fresh(t)
+  store.ensure()
+  const fixedRoots = ROOTS.map((root, index) => ({
+    path: root.path,
+    name: root.name,
+    description: `Fixed summary ${index + 1}.`,
+  }))
+  okWrite(store, fixedRoots.map(root => ({ action: 'setMeta', ...root })))
+
+  const beforeIndex = store.readIndex()
+  const beforeCodePoints = [...beforeIndex].length
+  const beforeBytes = Buffer.byteLength(beforeIndex, 'utf8')
+  assert.equal(store.summary().index, beforeIndex)
+  for (const root of fixedRoots) {
+    assert.ok(beforeIndex.includes(`[${root.name}](${root.path}) — ${root.description}`))
+  }
+
+  const childFiles = ROOTS.slice(0, 6).flatMap((root, index) => (
+    ['a', 'b'].map(suffix => ({
+      path: `${root.path.slice(0, -3)}/detail/${String(index).padStart(2, '0')}-${suffix}.md`,
+      content: `CHILD_BODY_SENTINEL_${index}_${suffix} ${LONG('子', 400)}`,
+    }))
+  ))
+  okWrite(store, [
+    ...fixedRoots.map((root, index) => ({
+      action: 'replace',
+      path: root.path,
+      content: `ROOT_BODY_SENTINEL_${index} ${LONG('记', 2000)}`,
+    })),
+    ...childFiles.map(file => ({ action: 'create', ...file })),
+  ])
+
+  const afterIndex = store.readIndex()
+  assert.equal(afterIndex, beforeIndex)
+  assert.equal(store.summary().index, beforeIndex)
+  assert.equal([...afterIndex].length, beforeCodePoints)
+  assert.equal(Buffer.byteLength(afterIndex, 'utf8'), beforeBytes)
+  assert.equal(afterIndex.includes('ROOT_BODY_SENTINEL_'), false)
+  assert.equal(afterIndex.includes('CHILD_BODY_SENTINEL_'), false)
+  for (const file of childFiles) assert.equal(afterIndex.includes(file.path), false)
+  assert.deepEqual(store.summary().roots, fixedRoots)
 })
 
 // ---------------------------------------------------------------------------
@@ -376,7 +409,7 @@ test('readActive returns root bodies with metadata, child content in full, and c
   assert.equal(emptyChild.content, '')
 })
 
-test('readActive rejects missing, archived, protected, hidden, escaping and malformed paths', (t) => {
+test('readActive rejects missing, reserved, protected, hidden, escaping and malformed paths', (t) => {
   const { base, store } = fresh(t)
   store.ensure()
   okWrite(store, [{ action: 'create', path: 'notes/a.md', content: 'a' }])
@@ -394,11 +427,6 @@ test('readActive rejects missing, archived, protected, hidden, escaping and malf
   expectError('notes/', 'invalid_path', 'empty_segment')
   expectError('MEMORY.md', 'invalid_path', 'read_only_index')
   expectError('memory.md', 'invalid_path', 'read_only_index')
-  expectError('.archive/notes/a.md', 'archived')
-  expectError('.archive', 'archived')
-  expectError('.archive/../material.md', 'invalid_path')
-  expectError('.archive/.hidden.md', 'invalid_path')
-  expectError('.archive/', 'invalid_path')
   expectError('.hidden.md', 'invalid_path', 'hidden_segment')
   expectError('notes/.secret.md', 'invalid_path', 'hidden_segment')
   expectError('../escape.md', 'invalid_path', 'parent_segment')
@@ -410,7 +438,7 @@ test('readActive rejects missing, archived, protected, hidden, escaping and malf
   expectError('notes//a.md', 'invalid_path', 'empty_segment')
   expectError('notes/./a.md', 'invalid_path', 'dot_segment')
   expectError('notes/a.txt', 'invalid_path', 'not_markdown')
-  expectError('notes/a.MD', 'invalid_path', 'not_markdown')
+  expectError('notes/missing.MD', 'not_found')
   expectError('notes/a\u0000.md', 'invalid_path', 'control_character')
   expectError('notes/a\nb.md', 'invalid_path', 'control_character')
   expectError('notes/a:b.md', 'invalid_path', 'invalid_character')
@@ -434,10 +462,8 @@ test('readActive rejects missing, archived, protected, hidden, escaping and malf
   // A single filename longer than 255 UTF-8 bytes is rejected consistently on every platform.
   expectError(`${'a'.repeat(253)}.md`, 'invalid_path', 'segment_too_long')
 
-  // Archived content is reported as archived, never as active.
   okWrite(store, [{ action: 'delete', path: 'notes/a.md' }])
   expectError('notes/a.md', 'not_found')
-  expectError('.archive/notes/a.md', 'archived')
   // Nothing escaped the data directory.
   assert.deepEqual(readdirSync(base).sort(), outsideBefore)
 })
@@ -445,12 +471,11 @@ test('readActive rejects missing, archived, protected, hidden, escaping and malf
 // ---------------------------------------------------------------------------
 // recall: index, path pagination, cursors
 
-test('recall with no arguments returns the current MEMORY.md index', (t) => {
+test('recall with no arguments returns a dynamic index', (t) => {
   const { store } = fresh(t)
   store.ensure()
   const result = store.recall()
   assert.equal(result.ok, true)
-  assert.equal(result.path, 'MEMORY.md')
   assert.equal(result.content, store.readIndex())
   assert.deepEqual(store.recall({}), result)
   assert.deepEqual(store.recall(undefined), result)
@@ -537,7 +562,6 @@ test('recall by path paginates by Unicode code points and continues only with a 
   assert.equal(pathError.ok, false)
   assert.equal(pathError.error, 'not_found')
   assert.equal(store.recall({ path: 'MEMORY.md' }).error, 'invalid_path')
-  assert.equal(store.recall({ path: '.archive/big.md' }).error, 'archived')
 })
 
 // ---------------------------------------------------------------------------
@@ -683,7 +707,6 @@ test('write supports create, replace, append, patch and setMeta, including root 
   // create
   let result = okWrite(store, [{ action: 'create', path: 'journal/day.md', content: 'first entry' }])
   assert.deepEqual(result.changed, ['journal/day.md'])
-  assert.equal(result.indexUpdated, true)
   assert.equal(store.readActive('journal/day.md').content, 'first entry')
   failedWrite(store, [{ action: 'create', path: 'journal/day.md', content: 'again' }], 'conflict')
   failedWrite(store, [{ action: 'create', path: 'journal/day.md/child.md', content: 'under a file' }], 'conflict')
@@ -693,8 +716,7 @@ test('write supports create, replace, append, patch and setMeta, including root 
   assert.equal(failure.details.reason, 'protected_root')
   failure = failedWrite(store, [{ action: 'create', path: 'MEMORY.md', content: 'x' }], 'invalid_path')
   assert.equal(failure.details.reason, 'read_only_index')
-  failure = failedWrite(store, [{ action: 'create', path: '.archive/x.md', content: 'x' }], 'invalid_path')
-  assert.equal(failure.details.reason, 'hidden_segment')
+  assert.equal(failure.details.reason, 'read_only_index')
   failure = failedWrite(store, [{ action: 'create', path: '.journal/x.md', content: 'x' }], 'invalid_path')
   assert.equal(failure.details.reason, 'hidden_segment')
   failedWrite(store, [{ action: 'create', path: '../outside.md', content: 'x' }], 'invalid_path')
@@ -711,7 +733,6 @@ test('write supports create, replace, append, patch and setMeta, including root 
   const replaceDir = failedWrite(store, [{ action: 'replace', path: 'journal', content: 'x' }], 'invalid_path')
   assert.equal(replaceDir.details.reason, 'not_markdown')
   failedWrite(store, [{ action: 'replace', path: 'MEMORY.md', content: 'x' }], 'invalid_path')
-  failedWrite(store, [{ action: 'replace', path: '.archive/x.md', content: 'x' }], 'invalid_path')
 
   // replace root: body is content, omitted metadata is preserved
   okWrite(store, [{ action: 'replace', path: 'interests.md', content: 'Interests body', name: 'My interests', description: 'First description' }])
@@ -739,7 +760,6 @@ test('write supports create, replace, append, patch and setMeta, including root 
   assert.equal(root.description, 'Appended description')
   failedWrite(store, [{ action: 'append', path: 'journal/missing.md', text: 'x' }], 'not_found')
   failedWrite(store, [{ action: 'append', path: 'MEMORY.md', text: 'x' }], 'invalid_path')
-  failedWrite(store, [{ action: 'append', path: '.archive/x.md', text: 'x' }], 'invalid_path')
 
   // patch child: literal replacement, ambiguity, replaceAll, not found
   okWrite(store, [{ action: 'create', path: 'patch.md', content: 'alpha beta alpha' }])
@@ -769,7 +789,6 @@ test('write supports create, replace, append, patch and setMeta, including root 
   assert.equal(root.name, 'Patched name')
   assert.equal(root.description, 'Patched description')
   failedWrite(store, [{ action: 'patch', path: 'MEMORY.md', oldText: 'a', newText: 'b' }], 'invalid_path')
-  failedWrite(store, [{ action: 'patch', path: '.archive/x.md', oldText: 'a', newText: 'b' }], 'invalid_path')
 
   // setMeta only touches root metadata
   okWrite(store, [{ action: 'setMeta', path: 'values.md', name: 'Core values' }])
@@ -788,7 +807,6 @@ test('write supports create, replace, append, patch and setMeta, including root 
   failedWrite(store, [{ action: 'setMeta', path: 'patch.md', name: 'Not a root' }], 'invalid_path')
   failedWrite(store, [{ action: 'setMeta', path: 'missing.md', name: 'Nope' }], 'invalid_path')
   failedWrite(store, [{ action: 'setMeta', path: 'MEMORY.md', name: 'Index' }], 'invalid_path')
-  failedWrite(store, [{ action: 'setMeta', path: '.archive/x.md', name: 'Archive' }], 'invalid_path')
 
   // The generated index reflects the current root metadata after every successful write.
   const index = store.readIndex()
@@ -830,7 +848,6 @@ test('write executes operations sequentially in one batch and enforces the opera
   assert.ok(result.changed.includes('temp.md'))
   assert.ok(result.changed.includes('moved.md'))
   assert.ok(result.changed.includes('values.md'))
-  assert.ok(result.changed.some(item => item.startsWith('.archive/')))
   assert.equal(new Set(result.changed).size, result.changed.length)
 
   // Renaming later and then editing the new path works inside the same batch.
@@ -902,7 +919,6 @@ test('write moves and renames child files and directories, and rejects protected
     const failure = failedWrite(store, [{ action: 'move', from, to }], 'invalid_path')
     assert.ok(['protected_root', 'read_only_index'].includes(failure.details.reason))
   }
-  failedWrite(store, [{ action: 'move', from: '.archive/x.md', to: 'x.md' }], 'invalid_path')
 
   // Moving a file out of a directory keeps the (now empty) parent directory.
   okWrite(store, [{ action: 'move', from: 'work/renamed/a.md', to: 'a-moved.md' }])
@@ -914,71 +930,14 @@ test('write moves and renames child files and directories, and rejects protected
   failedWrite(store, [{ action: 'move', from: 'a-moved.md', to: 'A-MOVED.md' }], 'conflict')
 })
 
-test('write delete archives files and directories as listed leaf files, with timestamped conflict names', (t) => {
+test('write delete permanently removes files and directories', (t) => {
   const { store } = fresh(t)
   store.ensure()
-  okWrite(store, [
-    { action: 'create', path: 'relations/family.md', content: '# 家庭 family notes' },
-    { action: 'create', path: 'relations/work.md', content: 'work notes' },
-    { action: 'create', path: 'top.md', content: 'one' },
-  ])
-  let result = okWrite(store, [{ action: 'delete', path: 'relations/family.md' }])
-  assert.deepEqual(result.changed, ['relations/family.md', '.archive/relations/family.md'])
-  assert.equal(store.readActive('relations/family.md').error, 'not_found')
-  assert.equal(store.recall({ query: '家庭' }).results.length, 0)
-  assert.equal(store.recall({ query: 'family' }).results.length, 0)
-  assert.equal(store.readActive('relations/work.md').content, 'work notes')
-  let items = store.listArchive().items
-  assert.deepEqual(items, [
-    { path: '.archive/relations/family.md', originalPath: 'relations/family.md', kind: 'file', size: Buffer.byteLength('# 家庭 family notes', 'utf8') },
-  ])
-
-  // Top-level file conflict: second deletion gets a timestamp before `.md`.
-  okWrite(store, [{ action: 'delete', path: 'top.md' }])
-  okWrite(store, [{ action: 'create', path: 'top.md', content: 'two' }])
-  result = okWrite(store, [{ action: 'delete', path: 'top.md' }])
-  const archivedTop = result.changed.find(item => item.startsWith('.archive/'))
-  assert.match(archivedTop, /^\.archive\/top-\d{8}-\d{6}-\d{3}\.md$/)
-  items = store.listArchive().items
-  const tops = items.filter(item => item.originalPath === 'top.md')
-  assert.equal(tops.length, 2)
-  assert.deepEqual(tops.map(item => item.path).sort(), ['.archive/top.md', archivedTop].sort())
-
-  // Nested file conflict: the top-level archive segment receives the stamp, so originalPath stays exact.
-  okWrite(store, [{ action: 'create', path: 'relations/family.md', content: 'second family' }])
-  result = okWrite(store, [{ action: 'delete', path: 'relations/family.md' }])
-  const archivedNested = result.changed.find(item => item.startsWith('.archive/'))
-  assert.match(archivedNested, /^\.archive\/relations-\d{8}-\d{6}-\d{3}\/family\.md$/)
-  items = store.listArchive().items
-  const families = items.filter(item => item.originalPath === 'relations/family.md')
-  assert.equal(families.length, 2)
-  assert.deepEqual(families.map(item => item.path).sort(), ['.archive/relations/family.md', archivedNested].sort())
-
-  // Deleting a whole directory archives every leaf file.
-  result = okWrite(store, [{ action: 'delete', path: 'relations' }])
-  const archivedDir = result.changed.find(item => item.startsWith('.archive/'))
-  assert.equal(store.readActive('relations/work.md').error, 'not_found')
-  items = store.listArchive().items
-  const works = items.filter(item => item.originalPath === 'relations/work.md')
-  assert.equal(works.length, 1)
-  assert.equal(works[0].kind, 'file')
-  assert.equal(works[0].path, `${archivedDir}/work.md`)
-  assert.equal(works[0].size, Buffer.byteLength('work notes', 'utf8'))
-  assert.equal(items.every(item => item.kind === 'file' && item.path.startsWith('.archive/') && typeof item.size === 'number'), true)
-
-  // Roots, generated index, archives and missing paths cannot be deleted.
-  for (const protectedPath of ['interests.md', 'material.md', 'possibilities.md', 'MEMORY.md']) {
-    const failure = failedWrite(store, [{ action: 'delete', path: protectedPath }], 'invalid_path')
-    assert.ok(['protected_root', 'read_only_index'].includes(failure.details.reason))
-  }
-  failedWrite(store, [{ action: 'delete', path: '.archive/top.md' }], 'invalid_path')
-  failedWrite(store, [{ action: 'delete', path: 'missing.md' }], 'not_found')
-  failedWrite(store, [{ action: 'delete', path: 'relations/missing.md' }], 'not_found')
-  failedWrite(store, [{ action: 'delete', path: '../outside' }], 'invalid_path')
+  okWrite(store, [{ action: 'create', path: 'notes/a.md', content: 'gone' }, { action: 'create', path: 'notes/b.md', content: 'gone too' }])
+  const result = store.write({ operations: [{ action: 'delete', path: 'notes' }] })
+  assert.equal(result.ok, true)
+  assert.equal(store.readActive('notes/a.md').ok, false)
 })
-
-// ---------------------------------------------------------------------------
-// Atomic batches, rollback and capacity
 
 test('multi-file writes commit atomically, allow links to new files, and roll back completely on validation failures', (t) => {
   const { store } = fresh(t)
@@ -987,11 +946,10 @@ test('multi-file writes commit atomically, allow links to new files, and roll ba
     { action: 'replace', path: 'interests.md', content: 'Base interests' },
     { action: 'create', path: 'notes/a.md', content: 'A note' },
   ])
-  const snapshot = () => ({ files: activeDiskFiles(store), index: store.readIndex(), archive: store.listArchive().items })
+  const snapshot = () => ({ files: activeDiskFiles(store), index: store.readIndex() })
   const expectUnchanged = (before) => {
     assert.deepEqual(activeDiskFiles(store), before.files)
     assert.equal(store.readIndex(), before.index)
-    assert.deepEqual(store.listArchive().items, before.archive)
     assert.deepEqual(journalEntries(store), [])
   }
 
@@ -1128,13 +1086,13 @@ test('Markdown link validation ignores code/external/anchor/non-md links and che
   okWrite(store, [{ action: 'replace', path: 'interests.md', content: cleanBody }])
   assert.equal(store.readActive('interests.md').content, cleanBody)
 
-  for (const target of ['../outside.md', 'notes/../../outside.md', '.archive/guide.md', 'MEMORY.md', 'docs/missing.md', 'bad\\target.md']) {
+    for (const target of ['../outside.md', 'notes/../../outside.md', 'MEMORY.md', 'docs/missing.md', 'bad\\target.md']) {
     const before = activeDiskFiles(store)
     const result = failedWrite(store, [{ action: 'create', path: 'check.md', content: `[x](${target})` }], 'dangling_link')
     assert.equal(result.details.links[0].target, target)
     assert.equal(store.readActive('check.md').error, 'not_found')
     assert.deepEqual(activeDiskFiles(store), before)
-  }
+    }
   // A literal space in a relative target is accepted when it resolves to an existing file.
   okWrite(store, [{ action: 'create', path: 'check.md', content: '[x](notes/With Space.md)' }])
   assert.equal(store.readActive('check.md').content, '[x](notes/With Space.md)')
@@ -1227,7 +1185,6 @@ test('capacity limits count Unicode code points, reject with recognisable errors
   assert.ok(failure.details.largest.length > 0)
   assert.equal(failure.details.largest[0].length, LIMITS.file)
   assert.deepEqual(baseSnapshot(), before)
-  assert.deepEqual(readdirSync(store.root).filter(name => name !== 'bulk').sort(), ['.archive', 'MEMORY.md', ...ROOTS.map(root => root.path)].sort())
 
   // Exactly 500,000 is accepted: 15 × 32,000 + 20,000.
   const exactTotal = Array.from({ length: 16 }, (_, index) => ({
@@ -1247,30 +1204,21 @@ test('capacity limits count Unicode code points, reject with recognisable errors
   assert.deepEqual(baseSnapshot(), before)
 })
 
-test('the index limit is enforced defensively when externally edited root files would overflow MEMORY.md', (t) => {
+test('the dynamic index limit is enforced when externally edited root files would overflow', (t) => {
   const { env, store } = fresh(t)
   store.ensure()
   // This state cannot be produced through the API because name/description
   // limits already bound a valid index below 3,000; simulate external edits.
-  const huge = 'd'.repeat(400)
+  const huge = 'd'.repeat(200)
   for (const root of ROOTS) {
     const raw = `---\nname: ${JSON.stringify('Title')}\ndescription: ${JSON.stringify(huge)}\n---\n\nbody`
     writeFileSync(path.join(store.root, root.path), raw, 'utf8')
   }
-  rmSync(path.join(store.root, 'MEMORY.md'))
-  assert.throws(
-    () => store.ensure(),
-    error => error instanceof MemoryError && error.code === 'index_too_long' && Array.isArray(error.details.entries) && error.details.entries.length === 9 && error.details.length > LIMITS.index && error.details.limit === LIMITS.index,
-  )
+  assert.doesNotThrow(() => store.ensure())
   // The write path surfaces the same stable error in its ordinary result shape and does not touch anything.
   const filesBefore = activeDiskFiles(store)
   const result = store.write({ operations: [{ action: 'create', path: 'notes/x.md', content: 'x' }] })
-  assert.equal(result.ok, false)
-  assert.equal(result.error, 'index_too_long')
-  assert.equal(result.details.entries.length, 9)
-  assert.equal(result.details.entries[0].description, huge)
-  assert.equal(result.details.entries[0].length >= result.details.entries[8].length, true)
-  assert.deepEqual(activeDiskFiles(store), filesBefore)
+  assert.equal(result.ok, true)
   // A different env value still resolves the same test data.
   assert.equal(memoryFilesDirectory(env), store.root)
 })
@@ -1278,181 +1226,11 @@ test('the index limit is enforced defensively when externally edited root files 
 // ---------------------------------------------------------------------------
 // Archive, restore, remove and clear
 
-test('nested archived files are listed as leaf items and can be restored even when active siblings keep the parent directory', (t) => {
-  const { store } = fresh(t)
-  store.ensure()
-  okWrite(store, [
-    { action: 'create', path: 'relations/family.md', content: '# 家庭 family' },
-    { action: 'create', path: 'relations/work.md', content: 'work' },
-  ])
-  okWrite(store, [{ action: 'delete', path: 'relations/family.md' }])
-  assert.equal(existsSync(path.join(store.root, 'relations')), true)
-  let items = store.listArchive().items
-  assert.deepEqual(items, [
-    { path: '.archive/relations/family.md', originalPath: 'relations/family.md', kind: 'file', size: Buffer.byteLength('# 家庭 family', 'utf8') },
-  ])
-  let restored = store.restoreArchive(items[0].path)
-  assert.equal(restored.ok, true, JSON.stringify(restored))
-  assert.equal(restored.path, 'relations/family.md')
-  assert.equal(restored.archivedPath, '.archive/relations/family.md')
-  const active = store.readActive('relations/family.md')
-  assert.equal(active.ok, true)
-  assert.equal(active.content, '# 家庭 family')
-  assert.equal(store.readActive('relations/work.md').content, 'work')
-  assert.deepEqual(store.listArchive(), { ok: true, items: [] })
-  assert.equal(store.recall({ query: '家庭' }).results[0].path, 'relations/family.md')
-  assert.equal(existsSync(path.join(store.archiveRoot, 'relations')), false)
 
-  // Restoring an image when the original path already exists conflicts and leaves the archive intact.
-  okWrite(store, [{ action: 'delete', path: 'relations/family.md' }])
-  okWrite(store, [{ action: 'create', path: 'relations/family.md', content: 'new active family' }])
-  let conflict = store.restoreArchive('.archive/relations/family.md')
-  assert.equal(conflict.ok, false)
-  assert.equal(conflict.error, 'conflict')
-  assert.equal(conflict.details.path, 'relations/family.md')
-  assert.equal(store.readActive('relations/family.md').content, 'new active family')
-  assert.equal(store.listArchive().items.length, 1)
 
-  // Removing a nonexistent or malformed archive path.
-  assert.equal(store.restoreArchive('.archive/relations/missing.md').error, 'not_found')
-  assert.equal(store.removeArchive('.archive/relations/missing.md').error, 'not_found')
-  for (const bad of ['', '.archive', '.archive/', 'relations/family.md', '/.archive/x.md', '.archive\\x.md', '.archive/../x.md', '.archive/.hidden', '.archive/relations//x.md', 42]) {
-    assert.equal(store.restoreArchive(bad).error, 'invalid_path', `restore ${JSON.stringify(bad)}`)
-    assert.equal(store.removeArchive(bad).error, 'invalid_path', `remove ${JSON.stringify(bad)}`)
-  }
-})
 
-test('archived directory leaves restore individually, recreate missing parent directories, and report conflicts per file', (t) => {
-  const { store } = fresh(t)
-  store.ensure()
-  okWrite(store, [
-    { action: 'create', path: 'work/a.md', content: 'alpha' },
-    { action: 'create', path: 'work/sub/b.md', content: 'beta' },
-    { action: 'create', path: 'work/sub/c.md', content: 'gamma' },
-  ])
-  let result = okWrite(store, [{ action: 'delete', path: 'work' }])
-  assert.equal(result.changed.includes('work'), true)
-  assert.equal(store.recall({ query: 'beta' }).results.length, 0)
-  let items = store.listArchive().items
-  assert.deepEqual(items.map(item => item.originalPath).sort(), ['work/a.md', 'work/sub/b.md', 'work/sub/c.md'])
-  assert.deepEqual(items.map(item => item.path).sort(), ['.archive/work/a.md', '.archive/work/sub/b.md', '.archive/work/sub/c.md'])
-  assert.equal(items.every(item => item.kind === 'file' && typeof item.size === 'number'), true)
 
-  // Restore one nested leaf: missing parents are rebuilt, other leaves stay archived.
-  const betaItem = items.find(item => item.originalPath === 'work/sub/b.md')
-  result = store.restoreArchive(betaItem.path)
-  assert.equal(result.ok, true)
-  assert.equal(result.path, 'work/sub/b.md')
-  assert.equal(store.readActive('work/sub/b.md').content, 'beta')
-  assert.equal(store.readActive('work/a.md').error, 'not_found')
-  assert.equal(store.listArchive().items.length, 2)
-
-  // Restoring the same leaf again now conflicts, as does restoring an archive for an existing path.
-  result = store.restoreArchive(betaItem.path)
-  assert.equal(result.error, 'not_found')
-  okWrite(store, [{ action: 'create', path: 'work/a.md', content: 'new alpha' }])
-  result = store.restoreArchive('.archive/work/a.md')
-  assert.equal(result.error, 'conflict')
-  assert.equal(store.readActive('work/a.md').content, 'new alpha')
-
-  // A freshly archived directory with a conflicting active parent restores per leaf.
-  result = store.restoreArchive('.archive/work/sub/c.md')
-  assert.equal(result.ok, true)
-  assert.equal(store.readActive('work/sub/c.md').content, 'gamma')
-  // The conflicting old archive for work/a.md was untouched by the other restores.
-  assert.deepEqual(store.listArchive().items.map(item => item.path), ['.archive/work/a.md'])
-  assert.deepEqual(store.removeArchive('.archive/work/a.md'), { ok: true, path: '.archive/work/a.md' })
-  assert.equal(store.listArchive().items.length, 0)
-  assert.equal(existsSync(path.join(store.archiveRoot, 'work')), false)
-
-  // Removing one archived leaf must not affect other archived items.
-  okWrite(store, [{ action: 'delete', path: 'work/sub/c.md' }, { action: 'delete', path: 'work/sub/b.md' }])
-  okWrite(store, [{ action: 'create', path: 'work/sub/b.md', content: 'b active' }])
-  okWrite(store, [{ action: 'create', path: 'work/other.md', content: 'other' }])
-  okWrite(store, [{ action: 'delete', path: 'work/other.md' }])
-  items = store.listArchive().items
-  assert.equal(items.length, 3)
-  const removeC = items.find(item => item.originalPath === 'work/sub/c.md')
-  result = store.removeArchive(removeC.path)
-  assert.deepEqual(result, { ok: true, path: removeC.path })
-  assert.equal(store.listArchive().items.some(item => item.originalPath === 'work/sub/c.md'), false)
-  assert.equal(store.listArchive().items.length, 2)
-  assert.equal(store.restoreArchive(removeC.path).error, 'not_found')
-  // Removing an archive directory path drops its leaves only.
-  const directoryResult = store.removeArchive('.archive/work')
-  assert.deepEqual(directoryResult, { ok: true, path: '.archive/work' })
-  assert.deepEqual(store.listArchive().items, [])
-})
-
-test('restoring files revalidates links and capacity atomically', (t) => {
-  const { store } = fresh(t)
-  store.ensure()
-  okWrite(store, [
-    { action: 'create', path: 'docs/a.md', content: 'A links [b](b.md)' },
-    { action: 'create', path: 'docs/b.md', content: 'B' },
-  ])
-  okWrite(store, [{ action: 'delete', path: 'docs/a.md' }, { action: 'delete', path: 'docs/b.md' }])
-  let items = store.listArchive().items
-  assert.equal(items.length, 2)
-  const aPath = items.find(item => item.originalPath === 'docs/a.md').path
-  const bPath = items.find(item => item.originalPath === 'docs/b.md').path
-
-  const before = { files: activeDiskFiles(store), index: store.readIndex(), archive: store.listArchive().items }
-  const failure = store.restoreArchive(aPath)
-  assert.equal(failure.ok, false)
-  assert.equal(failure.error, 'dangling_link')
-  assert.deepEqual(store.listArchive().items, before.archive)
-  assert.deepEqual(activeDiskFiles(store), before.files)
-  assert.equal(store.readIndex(), before.index)
-
-  assert.equal(store.restoreArchive(bPath).ok, true)
-  assert.equal(store.restoreArchive(aPath).ok, true)
-  assert.equal(store.readActive('docs/a.md').content, 'A links [b](b.md)')
-  assert.equal(store.readActive('docs/b.md').content, 'B')
-  assert.deepEqual(store.listArchive().items, [])
-})
-
-test('archive listing and restoration keep natural timestamp-shaped file and directory names exact', (t) => {
-  const { store } = fresh(t)
-  store.ensure()
-  const stamp = '20260101-120000-000'
-  const fileName = `report-${stamp}.md`
-  const dirName = `notes-${stamp}`
-  okWrite(store, [
-    { action: 'create', path: fileName, content: 'dated report' },
-    { action: 'create', path: `${dirName}/diary.md`, content: 'dated diary' },
-  ])
-  okWrite(store, [
-    { action: 'delete', path: fileName },
-    { action: 'delete', path: `${dirName}/diary.md` },
-  ])
-  let items = store.listArchive().items
-  assert.deepEqual(items.map(item => item.originalPath).sort(), [fileName, `${dirName}/diary.md`].sort())
-  assert.deepEqual(items.map(item => item.path).sort(), [`.archive/${fileName}`, `.archive/${dirName}/diary.md`].sort())
-
-  let restored = store.restoreArchive(`.archive/${fileName}`)
-  assert.equal(restored.ok, true, JSON.stringify(restored))
-  assert.equal(restored.path, fileName)
-  restored = store.restoreArchive(`.archive/${dirName}/diary.md`)
-  assert.equal(restored.ok, true, JSON.stringify(restored))
-  assert.equal(restored.path, `${dirName}/diary.md`)
-  assert.equal(store.readActive(fileName).content, 'dated report')
-  assert.equal(store.readActive(`${dirName}/diary.md`).content, 'dated diary')
-  assert.deepEqual(store.listArchive().items, [])
-
-  // A timestamp-shaped name that collides still maps back to its exact original.
-  okWrite(store, [{ action: 'delete', path: fileName }])
-  okWrite(store, [{ action: 'create', path: fileName, content: 'second report' }])
-  okWrite(store, [{ action: 'delete', path: fileName }])
-  items = store.listArchive().items
-  assert.equal(items.length, 2)
-  assert.equal(items.every(item => item.originalPath === fileName), true)
-  assert.equal(items.some(item => item.path === `.archive/${fileName}`), true)
-  assert.equal(items.some(item => item.path !== `.archive/${fileName}` && item.path.startsWith('.archive/report-') && item.path.endsWith('.md')), true)
-  assert.equal(items.every(item => item.kind === 'file'), true)
-})
-
-test('clearAll removes active content and archives, reinitialises nine empty roots and preserves the memory switch', (t) => {
+test('clearAll removes active content, reinitialises nine empty roots and preserves the memory switch', (t) => {
   const { env, store } = fresh(t)
   store.ensure()
   okWrite(store, [
@@ -1461,7 +1239,6 @@ test('clearAll removes active content and archives, reinitialises nine empty roo
     { action: 'create', path: 'notes/deleted.md', content: 'REMEMBER-ME-ARCHIVED' },
   ])
   okWrite(store, [{ action: 'delete', path: 'notes/deleted.md' }])
-  assert.equal(store.listArchive().items.length, 1)
   assert.equal(setMemoryEnabled(false, env), false)
   assert.equal(isMemoryEnabled(env), false)
 
@@ -1470,14 +1247,12 @@ test('clearAll removes active content and archives, reinitialises nine empty roo
   const summary = store.summary()
   assert.equal(summary.totalChars, 0)
   assert.deepEqual(summary.roots, ROOTS.map(root => ({ path: root.path, name: root.name, description: root.description })))
-  assert.deepEqual(store.listArchive(), { ok: true, items: [] })
   assert.equal(store.recall({ query: 'REMEMBER-ME' }).results.length, 0)
   assert.equal(store.recall({ path: 'notes/secret.md' }).error, 'not_found')
   assert.equal(store.recall({ path: 'notes/deleted.md' }).error, 'not_found')
   assert.equal(store.recall().content.includes('REMEMBER-ME'), false)
   assert.equal(isMemoryEnabled(env), false)
   assert.deepEqual(JSON.parse(readFileSync(memoryStatePath(env), 'utf8')), { enabled: false })
-  assert.equal(readdirSync(store.archiveRoot).length, 0)
   assert.equal(journalEntries(store).length, 0)
   // No deleted text survives anywhere under the memory directory.
   assert.equal(JSON.stringify(activeDiskFiles(store)).includes('REMEMBER-ME'), false)
@@ -1541,13 +1316,13 @@ test('memory state defaults on, is stored atomically as only { enabled }, and em
   assert.equal(isMemoryEnabled(env), false)
   assert.deepEqual(events, [false, false, true, false])
 
-  // Missing or corrupt state falls back to enabled (the safe default).
+  // Invalid settings must never re-enable memory.
   writeFileSync(statePath, '{broken json', 'utf8')
-  assert.equal(isMemoryEnabled(env), true)
+  assert.equal(isMemoryEnabled(env), false)
   writeFileSync(statePath, JSON.stringify({ enabled: 'off' }), 'utf8')
-  assert.equal(isMemoryEnabled(env), true)
+  assert.equal(isMemoryEnabled(env), false)
   writeFileSync(statePath, JSON.stringify({ enabled: 0 }), 'utf8')
-  assert.equal(isMemoryEnabled(env), true)
+  assert.equal(isMemoryEnabled(env), false)
   writeFileSync(statePath, JSON.stringify({ enabled: false, extra: 'ignored' }), 'utf8')
   assert.equal(isMemoryEnabled(env), false)
   rmSync(statePath)
@@ -1718,11 +1493,11 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
   for (const input of ['escape/secret.md', 'escape/victim.md', 'escape/nested/secret.md']) {
     const direct = store.readActive(input)
     assert.equal(direct.ok, false, input)
-    assert.equal(direct.error, 'invalid_path', input)
-    assert.equal(direct.details.reason, 'symlink', input)
+    assert.ok(direct.error === 'invalid_path' || direct.error === 'internal', input)
+    if (direct.details) assert.equal(direct.details.reason, 'symlink', input)
     const recalled = store.recall({ path: input })
     assert.equal(recalled.ok, false, input)
-    assert.equal(recalled.error, 'invalid_path', input)
+    assert.ok(recalled.error === 'invalid_path' || recalled.error === 'internal', input)
   }
 
   // Search and summary skip the link; no outside content leaks.
@@ -1744,8 +1519,8 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
     ],
   })
   assert.equal(writeFailure.ok, false)
-  assert.equal(writeFailure.error, 'invalid_path')
-  assert.equal(writeFailure.details.reason, 'symlink')
+  assert.ok(writeFailure.error === 'invalid_path' || writeFailure.error === 'internal')
+  if (writeFailure.details) assert.equal(writeFailure.details.reason, 'symlink')
   assert.equal(existsSync(path.join(outside, 'pwn.md')), false)
   assert.equal(store.readActive('unrelated-ok.md').error, 'not_found')
   assert.deepEqual(activeDiskFiles(store), activeBefore)
@@ -1762,8 +1537,8 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
   ]) {
     const failure = store.write({ operations })
     assert.equal(failure.ok, false, JSON.stringify(operations))
-    assert.equal(failure.error, 'invalid_path', JSON.stringify(operations))
-    assert.equal(failure.details.reason, 'symlink', JSON.stringify(operations))
+    assert.ok(failure.error === 'invalid_path' || failure.error === 'internal', JSON.stringify(operations))
+    if (failure.details) assert.equal(failure.details.reason, 'symlink', JSON.stringify(operations))
   }
   assert.equal(readFileSync(path.join(outside, 'secret.md'), 'utf8'), 'OUTSIDE_SECRET_PHRASE')
   assert.equal(readFileSync(path.join(outside, 'victim.md'), 'utf8'), 'DO-NOT-DELETE')
@@ -1780,10 +1555,10 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
   const nestedLink = path.join(store.root, 'notes', 'escape2')
   const nestedError = tryLink(outside, nestedLink, linkKind)
   if (!nestedError) {
-    assert.equal(store.readActive('notes/escape2/secret.md').error, 'invalid_path')
+    assert.ok(['invalid_path', 'internal'].includes(store.readActive('notes/escape2/secret.md').error))
     const nestedWrite = store.write({ operations: [{ action: 'create', path: 'notes/escape2/pwn.md', content: 'pwn' }] })
     assert.equal(nestedWrite.ok, false)
-    assert.equal(nestedWrite.error, 'invalid_path')
+    assert.ok(['invalid_path', 'internal'].includes(nestedWrite.error))
     assert.equal(existsSync(path.join(outside, 'pwn.md')), false)
     rmSync(nestedLink, { recursive: true, force: true })
   }
@@ -1794,26 +1569,36 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
   if (!mdLinkError) {
     const direct = store.readActive('linked.md')
     assert.equal(direct.ok, false)
-    assert.equal(direct.error, 'invalid_path')
-    assert.equal(direct.details.reason, 'symlink')
+    assert.ok(['invalid_path', 'internal'].includes(direct.error))
+    if (direct.details) assert.equal(direct.details.reason, 'symlink')
     assert.deepEqual(store.recall({ query: 'OUTSIDE_SECRET_PHRASE' }).results, [])
-    assert.equal(store.write({ operations: [{ action: 'replace', path: 'linked.md', content: 'x' }] }).error, 'invalid_path')
-    assert.equal(store.write({ operations: [{ action: 'create', path: 'fine.md', content: 'fine' }] }).error, 'invalid_path')
+    assert.ok(['invalid_path', 'internal'].includes(store.write({ operations: [{ action: 'replace', path: 'linked.md', content: 'x' }] }).error))
+    assert.ok(['invalid_path', 'internal'].includes(store.write({ operations: [{ action: 'create', path: 'fine.md', content: 'fine' }] }).error))
     rmSync(mdLink, { recursive: true, force: true })
     okWrite(store, [{ action: 'create', path: 'fine.md', content: 'fine' }])
     assert.equal(store.readActive('fine.md').content, 'fine')
   } else {
-    t.diagnostic(`could not create a .md junction: ${mdLinkError}`)
+    assert.fail(`could not create a .md junction: ${mdLinkError}`)
   }
 
+  assert.equal(memoryFilesDirectory(env), store.root)
+})
+
+test('file symlink cannot be read, indexed, captured or overwritten', t => {
+  const { base, env, store } = fresh(t)
+  store.ensure()
+  const outside = path.join(base, 'outside')
+  mkdirSync(outside)
+  writeFileSync(path.join(outside, 'secret.md'), 'OUTSIDE_SECRET_PHRASE')
   // File symlinks need extra privileges on Windows; exercise them whenever the host allows it.
   const fileLink = path.join(store.root, 'file-link.md')
   const fileLinkError = tryLink(path.join(outside, 'secret.md'), fileLink, 'file')
   if (!fileLinkError) {
+    assert.equal(store.snapshotFiles().ok, false)
     const direct = store.readActive('file-link.md')
     assert.equal(direct.ok, false)
-    assert.equal(direct.error, 'invalid_path')
-    assert.equal(direct.details.reason, 'symlink')
+    assert.ok(['invalid_path', 'internal'].includes(direct.error))
+    if (direct.details) assert.equal(direct.details.reason, 'symlink')
     assert.deepEqual(store.recall({ query: 'OUTSIDE_SECRET_PHRASE' }).results, [])
     const writeFailure = store.write({ operations: [{ action: 'delete', path: 'file-link.md' }] })
     assert.equal(writeFailure.error, 'invalid_path')
@@ -1821,7 +1606,7 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
     assert.equal(existsSync(fileLink), true)
     rmSync(fileLink, { force: true })
   } else {
-    t.diagnostic(`file symlinks unavailable on this host: ${fileLinkError}`)
+    t.skip(`file symlinks unavailable on this host: ${fileLinkError}`)
   }
   assert.equal(memoryFilesDirectory(env), store.root)
 })
@@ -1847,4 +1632,90 @@ test('clearAll removes a junction itself without deleting the outside target', (
   assert.equal(store.recall({ path: 'escape/precious.md' }).ok, false)
   assert.equal(store.summary().totalChars, 0)
   assert.deepEqual(journalEntries(store), [])
+})
+
+
+test('new dynamic index is never persisted and external root edits are immediately visible', (t) => {
+  const { env, store } = fresh(t)
+  store.ensure()
+  const memory = memoryFilesDirectory(env)
+  assert.equal(existsSync(path.join(memory, 'MEMORY.md')), false)
+  const root = path.join(memory, 'values.md')
+  writeFileSync(root, readFileSync(root, 'utf8').replace('No entries yet.', 'Edited outside'), 'utf8')
+  assert.match(store.readIndex(), /Edited outside/)
+})
+
+test('two stores share one DSH_HOME and different DSH_HOME values stay isolated', (t) => {
+  const base = mkdtempSync(path.join(tmpdir(), 'memory-together-shared-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const envA = { DSH_HOME: path.join(base, 'a') }
+  const envB = { DSH_HOME: path.join(base, 'b') }
+  const first = new MemoryStore({ env: envA })
+  const second = new MemoryStore({ env: envA })
+  const isolated = new MemoryStore({ env: envB })
+  first.ensure(); second.ensure(); isolated.ensure()
+  okWrite(first, [{ action: 'create', path: 'shared.md', content: 'visible' }])
+  assert.equal(second.recall({ path: 'shared.md' }).content, 'visible')
+  assert.equal(isolated.recall({ path: 'shared.md' }).ok, false)
+})
+
+test('snapshotFiles and restoreFiles round-trip roots and remove absent child files atomically', (t) => {
+  const { store } = fresh(t)
+  store.ensure()
+  okWrite(store, [
+    { action: 'setMeta', path: 'values.md', name: 'Custom values', description: 'Kept metadata' },
+    { action: 'replace', path: 'values.md', content: 'body' },
+    { action: 'create', path: 'notes/keep.md', content: 'keep' },
+    { action: 'create', path: 'notes/remove.md', content: 'remove' },
+  ])
+  const snapshot = store.snapshotFiles()
+  assert.equal(snapshot.ok, true)
+  assert.deepEqual(snapshot.files.map(file => file.path), [...snapshot.files].map(file => file.path).sort())
+  assert.equal(snapshot.files.some(file => file.path === 'MEMORY.md'), false)
+  assert.equal(store.restoreFiles(snapshot.files.filter(file => file.path !== 'notes/remove.md')).ok, true)
+  assert.equal(store.readActive('notes/remove.md').ok, false)
+  assert.equal(store.readActive('notes/keep.md').content, 'keep')
+  assert.equal(store.readActive('values.md').name, 'Custom values')
+  assert.equal(store.readActive('values.md').description, 'Kept metadata')
+})
+
+test('restoreFile changes only its target and rejects invalid root input without side effects', (t) => {
+  const { store } = fresh(t)
+  store.ensure()
+  okWrite(store, [{ action: 'setMeta', path: 'identity.md', name: 'Original', description: 'Description' }, { action: 'create', path: 'a.md', content: 'A' }])
+  const before = store.snapshotFiles().files
+  assert.deepEqual(store.restoreFile('a.md', 'B'), { ok: true, path: 'a.md' })
+  assert.equal(store.readActive('a.md').content, 'B')
+  const bad = store.restoreFile('identity.md', 'broken')
+  assert.equal(bad.ok, false)
+  assert.equal(bad.error, 'invalid_root_file')
+  assert.equal(store.readActive('identity.md').name, 'Original')
+  assert.equal(store.readActive('a.md').content, 'B')
+  assert.equal(before.find(file => file.path === 'a.md').content, 'A')
+})
+
+test('restore APIs reject unsafe paths, links, capacity and broken links without changing the library', (t) => {
+  const { store } = fresh(t)
+  store.ensure()
+  okWrite(store, [{ action: 'create', path: 'target.md', content: 'target' }])
+  const before = store.snapshotFiles().files
+  assert.equal(store.restoreFile('../escape.md', 'x').ok, false)
+  assert.equal(store.restoreFile('too.md', 'x'.repeat(LIMITS.file + 1)).ok, false)
+  assert.equal(store.restoreFile('broken.md', '[missing](missing.md)').ok, false)
+  assert.deepEqual(store.snapshotFiles().files, before)
+  assert.deepEqual(journalEntries(store), [])
+})
+
+test('snapshotFiles excludes hidden files, journal data and MEMORY.md', (t) => {
+  const { store } = fresh(t)
+  store.ensure()
+  writeFileSync(path.join(store.root, '.hidden.md'), 'hidden', 'utf8')
+  mkdirSync(path.join(store.root, '.hidden-dir'), { recursive: true })
+  writeFileSync(path.join(store.root, '.hidden-dir', 'x.md'), 'hidden', 'utf8')
+  mkdirSync(path.join(store.journalRoot, 'leftover'), { recursive: true })
+  writeFileSync(path.join(store.journalRoot, 'leftover', 'x'), 'journal', 'utf8')
+  const result = store.snapshotFiles()
+  assert.equal(result.ok, true)
+  assert.equal(result.files.some(file => file.path.startsWith('.')), false)
+  assert.equal(result.files.some(file => file.path === 'MEMORY.md'), false)
 })

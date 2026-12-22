@@ -1,6 +1,6 @@
 # Memory Together 产品设计与行为规范
 
-本文以 0.1.0 为起点，记录 Memory Together 对用户承诺的产品行为，供开发、维护和测试使用。MT-01–MT-09 与[实现方案](https://github.com/ChosenEcho/memory-together/blob/main/docs/implementation-plan.md)第 9 节一一对应，编号用于追踪变更。下文描述的是预期行为，不代表已在某个版本全部验证；每个版本的实际状态只记录在[测试与验收](testing.md)的验证记录中。
+> 旧版记录，仅供追溯。现行设计见[产品需求](PRD.md)、[架构](architecture.md)、[界面](ui-design.md)和[测试与验收](testing.md)。
 
 ## 1. 定位与边界
 

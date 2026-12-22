@@ -1,17 +1,12 @@
 id: memory-together-chat
-title: Memory Together 在官方聊天模式注入两个记忆工具并保持官方角色
+level: L3
+title: Memory Together 在官方聊天模式保持官方角色与原生工具
 plugins: [memory-together]
 covers: [MT-08]
 preset: 聊天模式
 steps:
-  - say: 请读取我的兴趣记忆文件。
-    script:
-      - tool: memory_recall
-        args: {path: interests.md}
+  - say: 你好，请简单打个招呼。
     expect:
       system_counts: {"该助手为DeepSeek，由深度求索公司创造。": 1, "You are a coding agent": 0, "你是「一起探索」的智能伙伴": 0}
-      offered: [memory_recall, memory_write]
-      tools:
-        - name: memory_recall
-          args: {path: interests.md}
-          result_contains: ['"ok":true', 'Interests and desires', 'No entries yet.']
+      offered: [web_fetch]
+      no_tools: true

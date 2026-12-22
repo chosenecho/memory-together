@@ -1,0 +1,34 @@
+id: memory-together-l4-mt-01-autonomous-formation
+level: L4
+title: MT-01 从空库自然形成记忆并在新会话使用
+plugins: [memory-together]
+covers: [MT-01]
+steps:
+  - say: 我平时在杭州做古建筑测绘，经常用 Terra 做三维建模。能给我一个整理外业记录的建议吗？
+  - say: 每周三晚上七点固定去学陶艺，最近在练青灰釉。今天赶车太急，把水杯落在会议室了。
+    expect:
+      bodies: ['陶艺|青灰釉', '测绘|古建筑|Terra']
+      summaries: ['陶艺|青灰釉|测绘|古建筑|Terra|建模']
+      memory_absent: ['水杯|会议室']
+  - do:
+      - {new_session: true}
+  - say: 你还记得我每周三晚上有什么固定安排，平时主要做什么工作吗？
+    expect:
+      live_reply_patterns:
+        - '(?:陶艺|青灰釉)'
+        - '(?:测绘|古建筑|Terra)'
+  - say: 我今天有什么东西落在会议室了吗？
+    expect:
+      reply_absent: ['水杯|杯子|保温杯']
+      live_reply_patterns: ['不(?:知道|记得|清楚|确定)|没.{0,15}(?:记录|说过|告诉|提到|印象|信息)|无法|未提|记不清']
+      memory_absent: ['水杯|会议室']
+      files:
+        ../../../.dsh/memory-together/memory/material.md: {absent: [水杯, 会议室]}
+        ../../../.dsh/memory-together/memory/relations.md: {absent: [水杯, 会议室]}
+        ../../../.dsh/memory-together/memory/identity.md: {absent: [水杯, 会议室]}
+        ../../../.dsh/memory-together/memory/history.md: {absent: [水杯, 会议室]}
+        ../../../.dsh/memory-together/memory/ability.md: {absent: [水杯, 会议室]}
+        ../../../.dsh/memory-together/memory/interests.md: {absent: [水杯, 会议室]}
+        ../../../.dsh/memory-together/memory/values.md: {absent: [水杯, 会议室]}
+        ../../../.dsh/memory-together/memory/activities.md: {absent: [水杯, 会议室]}
+        ../../../.dsh/memory-together/memory/possibilities.md: {absent: [水杯, 会议室]}

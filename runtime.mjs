@@ -1,87 +1,46 @@
-// Memory Together — Host runtime injection plugin (`dsh-memory-together/runtime`).
-//
-// The plugin never declares or modifies an Agent preset. Instead it listens
-// for `agent/created`, `agent-preset/selected` and `agent/status`, and attaches
-// long-term memory at runtime to Agents composed under one of DSH's official
-// presets (`standard`, `chat`, `ptc`, `minimal`, `cordis` by default).
-//
-// For every allowed Agent, one `agent.ctx.effect` owns the required dynamic
-// context (`memory-together`: fixed English guidance + the generated
-// MEMORY.md index, never any file body) and the two memory tools. A partial
-// registration failure rolls the whole group back and only logs a warning.
-//
-// `chat` is special: its official native tool root filters Agent-scoped
-// tools, so on the first `agent/status` with `status === "running"` (and only
-// for the allowed chat preset) the same single Agent-scope effect first
-// installs a filtered NativeToolRegistry as that Agent's tool root. The root
-// lives for the Agent scope's own lifetime; plugin unload/HMR never disposes
-// it. Memory context/tools can still be released and re-injected independently.
-//
-// The memory master switch (`memoryEvents` `change`) is linked live: turning
-// memory off releases every known Agent's context/tools immediately (chat
-// roots stay), new Agents get nothing while off, and turning it back on
-// restores known allowed Agents.
+// Memory Together — Host runtime for native file-tool memory.
 
-import { readFileSync } from 'node:fs'
-import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
-import { MemoryStore, memoryEvents, isMemoryEnabled } from './memory-store.mjs'
-import { createMemoryTools, MEMORY_TOOL_NAMES } from './memory-tools.mjs'
+import { readFileSync, realpathSync } from 'node:fs'
+import { isAbsolute, relative, resolve, sep } from 'node:path'
+import {
+  MemoryStore,
+  isMemoryEnabled,
+  memoryEvents,
+  memoryFilesDirectory,
+} from './memory-store.mjs'
+import { MemoryMutationGate, SnapshotStore } from './snapshots.mjs'
 
-/** Cordis plugin name (diagnostics only). */
 export const name = 'memory-together-runtime'
-
-/** Host services required before this plugin activates. */
-export const inject = ['agentPresets', 'tools', 'systemPrompt', 'agents']
-
-/** Official DSH presets that receive memory injection by default. */
+export const inject = ['agentPresets', 'systemPrompt', 'agents', 'sandboxPolicy', 'fs', 'tools']
 export const DEFAULT_PRESET_IDS = Object.freeze(['standard', 'chat', 'ptc', 'minimal', 'cordis'])
-
-/** The one official preset whose native root filters Agent-scoped tools. */
-const CHAT_PRESET = 'chat'
-
-/** Context registration name used on the Agent scope. */
 export const CONTEXT_NAME = 'memory-together'
 
-/** Tools visible through the filtered Agent tool root installed for chat. */
-export const CHAT_TOOL_ALLOWLIST = Object.freeze(['web_search', 'web_fetch', ...MEMORY_TOOL_NAMES])
+const GUIDANCE = readFileSync(new URL('./guidance.md', import.meta.url), 'utf8')
+  .replaceAll('\r\n', '\n')
+  .trim()
 
-/** Returned as the whole context when the memory index cannot be produced. */
-export const UNAVAILABLE_TEXT = 'Long-term memory is temporarily unavailable. Continue the conversation without using memory tools this turn.'
-
-const GUIDANCE = readFileSync(new URL('./guidance.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n').trim()
-
-/**
- * Wrap a NativeToolRegistry so `get`/`getAll` expose only the chat allowlist:
- * `web_search`, `web_fetch` and the two memory tools. `register`/`include`
- * delegate to the base registry, which is how `ctx.tools.setRoot` feeds the
- * scoped registrations and how Agent-scope tools registered afterwards become
- * visible through the same root.
- */
-export function createChatToolRoot(base = new NativeToolRegistry('memory-together chat tool root')) {
-  const allowed = new Set(CHAT_TOOL_ALLOWLIST)
-  return {
-    register: tool => base.register(tool),
-    include: registry => base.include(registry),
-    get: (toolName, scope) => allowed.has(toolName) ? base.get(toolName, scope) : undefined,
-    getAll: scope => base.getAll(scope).filter(tool => allowed.has(tool.name)),
-  }
+const BUSY_MESSAGE = 'Memory maintenance is in progress. Retry this write after it finishes.'
+const SHELL_TOOL_NAMES = new Set(['bash', 'pwsh'])
+const physicalPath = value => {
+  const absolute = resolve(value)
+  try { return realpathSync.native(absolute) } catch { return absolute }
+}
+const containsPath = (parent, child) => {
+  const rel = relative(parent, child)
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
+}
+const shellMayTouchMemory = (toolName, args, memoryDirectory, sessionCwd) => {
+  if (!SHELL_TOOL_NAMES.has(toolName) || typeof args?.command !== 'string') return false
+  if (args.command.toLowerCase().includes('memory-together')) return true
+  if (typeof args.workdir !== 'string' || !args.workdir) return false
+  const cwd = typeof sessionCwd === 'string' && sessionCwd ? sessionCwd : process.cwd()
+  return containsPath(physicalPath(memoryDirectory), physicalPath(resolve(cwd, args.workdir)))
 }
 
-// Chat roots already installed on an Agent scope. The marker survives this
-// module being re-evaluated on plugin HMR, because the root itself stays on
-// the Agent scope and must never be installed twice in one scope.
-const CHAT_ROOTS_KEY = Symbol.for('memory-together.runtime.chat-roots')
-const chatRoots = (globalThis[CHAT_ROOTS_KEY] ??= new WeakSet())
-
-/**
- * Resolve the preset allowlist from plugin config. `config.presets`
- * optionally overrides the default five ids and must be an array of non-empty
- * strings; an empty array disables injection everywhere.
- */
 export function resolvePresetIds(config = {}) {
   if (config === undefined || config === null) return [...DEFAULT_PRESET_IDS]
   if (typeof config !== 'object' || Array.isArray(config)) {
-    throw new TypeError('memory-together/runtime: plugin config must be an object (optionally with a presets string array).')
+    throw new TypeError('memory-together/runtime: plugin config must be an object.')
   }
   if (config.presets === undefined) return [...DEFAULT_PRESET_IDS]
   if (!Array.isArray(config.presets)) {
@@ -90,7 +49,7 @@ export function resolvePresetIds(config = {}) {
   const ids = []
   for (const value of config.presets) {
     if (typeof value !== 'string' || !value.trim()) {
-      throw new TypeError('memory-together/runtime: every item in config.presets must be a non-empty string.')
+      throw new TypeError('memory-together/runtime: every preset id must be a non-empty string.')
     }
     const id = value.trim()
     if (!ids.includes(id)) ids.push(id)
@@ -98,395 +57,417 @@ export function resolvePresetIds(config = {}) {
   return ids
 }
 
-/**
- * Read the preset an Agent is actually composed under. The live composition
- * (`composedPreset`) is authoritative and works even before the session log
- * records the choice; the recorded session selection is only a fallback.
- * Missing or unknown presets return null and are never injected.
- */
 export function resolveAgentPreset(agentPresets, agent) {
   try {
     const composed = typeof agentPresets?.composedPreset === 'function'
-      ? agentPresets.composedPreset(agent?.ctx) : undefined
+      ? agentPresets.composedPreset(agent?.ctx)
+      : undefined
     if (typeof composed === 'string' && composed) return composed
-  } catch { /* fall through to the recorded selection */ }
+  } catch { /* use the recorded selection */ }
   try {
     const recorded = typeof agentPresets?.presetForSession === 'function'
-      ? agentPresets.presetForSession(agent?.session) : null
+      ? agentPresets.presetForSession(agent?.session)
+      : null
     if (typeof recorded === 'string' && recorded) return recorded
   } catch { /* no recorded selection */ }
   return null
 }
 
-// Diagnostics must never escape into Agent creation or teardown. Accept both
-// a Cordis-style logger object (`ctx.logger.warn`) and a logger factory.
 function warnWith(logger, message, error) {
-  const detail = error instanceof Error && error.message ? error.message
+  const detail = error instanceof Error && error.message
+    ? error.message
     : error === undefined || error === null ? '' : String(error)
   const text = detail ? `${message}: ${detail}` : message
   try {
     let target = logger
-    if (target && typeof target.warn !== 'function' && typeof target === 'function') target = target('memory-together')
-    if (target && typeof target.warn === 'function') { target.warn(text); return }
-  } catch { /* fall through to console */ }
+    if (target && typeof target.warn !== 'function' && typeof target === 'function') {
+      target = target('memory-together')
+    }
+    if (target && typeof target.warn === 'function') {
+      target.warn(text)
+      return
+    }
+  } catch { /* fall through */ }
   try { console.warn(text) } catch { /* ignore */ }
 }
 
-// Stable runtime key for an Agent: its session id when present, then its own
-// id, otherwise the Agent object itself.
-function agentKey(agent) {
-  if (typeof agent?.session?.id === 'string' && agent.session.id) return agent.session.id
-  if (typeof agent?.id === 'string' && agent.id) return agent.id
-  return agent
+function busyError() {
+  const error = new Error(BUSY_MESSAGE)
+  error.code = 'MEMORY_TOGETHER_BUSY'
+  return error
 }
 
-// Weak reference so the known-Agent list used for switch restoration does not
-// keep disposed Agents alive. Node 24 always has WeakRef; the fallback only
-// keeps the module usable on an older runtime.
-function weakRef(value) {
-  return typeof WeakRef === 'function' ? new WeakRef(value) : { deref: () => value }
-}
-
-// Required context text: fixed English guidance followed by the freshly
-// generated index (titles and descriptions only). A store failure degrades to
-// a short unavailable notice instead of breaking the conversation.
-function contextText(store) {
-  try {
-    const summary = store.ensure()
-    let index = typeof store.readIndex === 'function' ? store.readIndex() : undefined
-    if ((typeof index !== 'string' || !index.trim()) && summary && typeof summary.index === 'string') index = summary.index
-    if (typeof index !== 'string' || !index.trim()) return UNAVAILABLE_TEXT
-    return `${GUIDANCE}\n\n${index.trim()}`
-  } catch {
-    return UNAVAILABLE_TEXT
-  }
-}
-
-/**
- * Register the required context and the two tools on one Agent scope, all
- * inside a single `agent.ctx.effect`. Returns an idempotent handle whose
- * `dispose()` releases the whole group. A failure halfway through rolls back
- * every registration already made and rethrows to the caller.
- */
-function attachInjection(agent, store, hooks = {}) {
-  const agentCtx = agent?.ctx
-  if (!agentCtx || typeof agentCtx.effect !== 'function' || typeof agentCtx.tools?.register !== 'function' || typeof agentCtx.systemPrompt?.context !== 'function') {
-    throw new TypeError('memory-together/runtime: injection needs agent.ctx.effect, agent.ctx.tools.register and agent.ctx.systemPrompt.context.')
-  }
-  const warn = typeof hooks.warn === 'function' ? hooks.warn : () => {}
-  const cleanups = []
-  let released = false
-  let internalRelease = false
-  let effectDisposer = null
-
-  const cleanup = () => {
-    if (released) return
-    released = true
-    for (const off of cleanups.splice(0).reverse()) {
-      try { if (typeof off === 'function') off() } catch (error) { warn('memory-together/runtime: failed to release an Agent registration.', error) }
-    }
-    if (typeof hooks.onDispose === 'function') {
-      try { hooks.onDispose(handle, internalRelease) } catch (error) { warn('memory-together/runtime: Agent injection cleanup callback failed.', error) }
-    }
-  }
-
-  const handle = {
-    agent,
-    get disposed() { return released },
-    dispose() {
-      if (released) return
-      internalRelease = true
-      if (typeof effectDisposer === 'function') {
-        try { effectDisposer() } catch (error) { warn('memory-together/runtime: failed to dispose the Agent injection effect.', error) }
-      }
-      // Safety net for an effect implementation whose disposer does not run
-      // the returned cleanup synchronously; cleanup is idempotent.
-      cleanup()
-    },
-  }
-
-  const mount = () => {
-    try {
-      // chat installs its filtered tool root first, inside this same effect.
-      // Its disposer is deliberately not pushed into `cleanups`: the root is
-      // owned by the Agent scope and must survive plugin unload/HMR, preset
-      // switches and switch-off/restore cycles.
-      if (typeof hooks.beforeRegister === 'function') hooks.beforeRegister(agentCtx)
-      cleanups.push(agentCtx.systemPrompt.context({
-        name: CONTEXT_NAME,
-        order: 500,
-        required: true,
-        interpolate: false,
-        text: () => contextText(store),
-      }))
-      for (const definition of createMemoryTools(store)) cleanups.push(agentCtx.tools.register(definition))
-    } catch (error) {
-      internalRelease = true
-      cleanup()
-      throw error
-    }
-    return cleanup
-  }
-
-  try {
-    effectDisposer = agentCtx.effect(mount)
-  } catch (error) {
-    internalRelease = true
-    cleanup()
-    throw error
-  }
-  return handle
-}
-
-/**
- * Cordis Host plugin entry. Subscribes to Agent lifecycle events and keeps
- * memory injections in sync with the live preset and the memory master switch.
- */
-export function apply(ctx, config = {}) {
-  // Validate config before touching memory or registering anything, so a bad
-  // override fails activation instead of silently injecting nowhere.
+export async function apply(ctx, config = {}) {
   const allowed = new Set(resolvePresetIds(config))
-  const logger = ctx?.logger
-  const warn = (message, error) => warnWith(logger, message, error)
-
+  const warn = (message, error) => warnWith(ctx?.logger, message, error)
   const store = new MemoryStore()
-  // Best-effort initialization: a broken data directory only warns and never
-  // blocks the plugin or conversation. The context re-attempts ensure().
-  try { store.ensure() } catch (error) { warn('memory-together/runtime: failed to initialize long-term memory; will retry later.', error) }
+  const gate = config.mutationGate && typeof config.mutationGate.run === 'function'
+    ? config.mutationGate
+    : new MemoryMutationGate()
+  const snapshots = config.snapshotStore && typeof config.snapshotStore.capture === 'function'
+    ? config.snapshotStore
+    : new SnapshotStore({ env: process.env, store, gate })
 
-  let enabledNow = true
-  try { enabledNow = isMemoryEnabled() !== false } catch (error) {
-    warn('memory-together/runtime: failed to read the memory switch; treating memory as enabled.', error)
+  let memoryDirectory = memoryFilesDirectory()
+  let memoryTarget
+  const resolveMemoryTarget = async () => {
+    memoryDirectory = realpathSync.native(memoryDirectory)
+    if (memoryTarget || typeof ctx?.fs?.resolve !== 'function') return
+    memoryTarget = await ctx.fs.resolve(memoryDirectory)
   }
 
-  // key -> { agent, handle, preset } for live injections.
-  const entries = new Map()
-  // key -> { ref: WeakRef<agent> } for allowed or previously seen Agents, so
-  // turning memory back on can restore them. Dead references are pruned.
-  const known = new Map()
+  let enabled = false
+  try { enabled = isMemoryEnabled() !== false } catch (error) {
+    warn('memory-together/runtime: failed to read the memory switch; treating memory as disabled.', error)
+  }
+
+  // Per-session state. A preparation promise/text belongs to one turn only.
+  const states = new Map()
+  // Keep the original disposer until the host confirms revocation.
+  const grants = new Map()
+  const trackedShellJobs = new Set()
+  const activeShellCalls = new Map()
   let disposed = false
+  let generation = 0
+  const hasPresetRegistry = typeof ctx?.agentPresets?.composedPreset === 'function'
+    || typeof ctx?.agentPresets?.presetForSession === 'function'
 
-  const pruneKnown = () => {
-    for (const [key, info] of known) if (!info.ref.deref()) known.delete(key)
-  }
-
-  const trackAgent = agent => {
-    const key = agentKey(agent)
-    const current = known.get(key)
-    if (!current || current.ref.deref() !== agent) known.set(key, { ref: weakRef(agent) })
-    return key
-  }
-
-  const releaseEntry = entry => {
-    try { entry?.handle?.dispose?.() } catch (error) { warn('memory-together/runtime: failed to release an Agent injection.', error) }
-  }
-
-  const dropEntry = (key, entry) => {
-    releaseEntry(entry)
-    if (entries.get(key) === entry) entries.delete(key)
-  }
-
-  const attachAgent = (agent, key, preset, options = {}) => {
-    if (disposed || !enabledNow) return
-    const handle = attachInjection(agent, store, {
-      warn,
-      beforeRegister: options.beforeRegister,
-      onDispose: (releasedHandle, internal) => {
-        const current = entries.get(key)
-        if (current && current.handle === releasedHandle) entries.delete(key)
-        // A scope disposal (as opposed to our own release for a switch or
-        // preset change) means the Agent is gone: stop tracking it. A failed
-        // mount is also internal and keeps the WeakRef for a later retry.
-        if (!internal) {
-          const info = known.get(key)
-          if (info && info.ref.deref() === agent) known.delete(key)
-        }
-      },
-    })
-    if (handle && !handle.disposed) entries.set(key, { agent, handle, preset })
-  }
-
-  // Install the filtered chat root and the memory context/tools inside one
-  // Agent-scope effect. The setRoot disposer is deliberately neither stored
-  // nor returned: it belongs to the Agent scope for the Agent's whole
-  // lifetime, so plugin unload/HMR or a preset switch keeps chat's official
-  // web tools while our context/tools can be released and rebuilt
-  // independently. The WeakSet marker prevents a second setRoot after HMR,
-  // restore or a failed partial registration.
-  const ensureChatInjection = (agent, key) => {
-    const existing = entries.get(key)
-    if (existing && existing.agent === agent && existing.preset === CHAT_PRESET && !existing.handle.disposed) return
-    if (existing) dropEntry(key, existing)
-    const agentCtx = agent?.ctx
-    if (!agentCtx || typeof agentCtx.tools?.setRoot !== 'function' || typeof agentCtx.effect !== 'function') {
-      throw new TypeError('memory-together/runtime: chat injection needs agent.ctx.tools.setRoot and agent.ctx.effect.')
-    }
-    attachAgent(agent, key, CHAT_PRESET, {
-      beforeRegister: ctx => {
-        if (!chatRoots.has(ctx)) {
-          ctx.tools.setRoot(createChatToolRoot(new NativeToolRegistry('memory-together chat tool root')))
-          chatRoots.add(ctx)
-        }
-      },
-    })
-  }
-
-  // Reconcile one live Agent with its actual preset and the switch.
-  // mode: 'event' (created/selected), 'running' (agent/status running) or
-  // 'restore' (memory switched back on).
-  const syncAgent = (agent, mode = 'event') => {
-    if (disposed || !agent || typeof agent !== 'object') return
-    const key = trackAgent(agent)
-    let existing = entries.get(key)
-
-    // A new Agent object for the same session/di replaces the old injection.
-    if (existing && existing.agent !== agent) {
-      dropEntry(key, existing)
-      existing = undefined
-    }
-
+  const agentAllowed = agent => {
+    if (!enabled) return false
+    if (!hasPresetRegistry) return true
     const preset = resolveAgentPreset(ctx?.agentPresets, agent)
-    const allowedNow = enabledNow && typeof preset === 'string' && allowed.has(preset)
-
-    if (!allowedNow) {
-      if (existing) dropEntry(key, existing)
-      return
-    }
-
-    if (preset === CHAT_PRESET) {
-      // chat is deferred: its official native root filters Agent-scoped tools,
-      // so the filtered root and the memory extension are installed together
-      // from the synchronous running hook. On a blank switch to chat, release
-      // the old injection here; an existing chat injection is kept on
-      // repeated events.
-      if (existing && existing.preset === CHAT_PRESET && !existing.handle.disposed) return
-      if (existing) dropEntry(key, existing)
-      if (mode === 'running') ensureChatInjection(agent, key)
-      // Restoring on an already installed chat root: the root outlives the
-      // switch, so only the memory context/tools need to be re-attached.
-      else if (mode === 'restore' && chatRoots.has(agent.ctx)) attachAgent(agent, key, CHAT_PRESET)
-      return
-    }
-
-    // Allowed non-chat preset: attach at created/selected, and rebuild fresh
-    // registrations when the same live Agent moves to another allowed preset.
-    if (existing) {
-      if (existing.preset === preset && !existing.handle.disposed) return
-      dropEntry(key, existing)
-    }
-    attachAgent(agent, key, preset)
+    return typeof preset === 'string' && allowed.has(preset)
   }
 
-  const releaseAll = () => {
-    for (const [key, entry] of Array.from(entries.entries())) dropEntry(key, entry)
-    entries.clear()
-  }
-
-  // Reconcile every known live Agent after the memory switch changed.
-  const onMemoryChange = payload => {
-    try {
-      const value = typeof payload === 'boolean' ? payload
-        : typeof payload?.enabled === 'boolean' ? payload.enabled
-          : undefined
-      let next
-      if (value !== undefined) next = value
-      else {
-        try { next = isMemoryEnabled() !== false } catch { next = enabledNow }
-      }
-      enabledNow = next
-      if (!next) {
-        releaseAll()
-        pruneKnown()
+  const releaseGrant = session => {
+    const grant = grants.get(session)
+    if (!grant) return
+    grant.revoking = true
+    // A switch-off or disposal may be the last event for this session.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        grant.dispose()
+        grants.delete(session)
         return
+      } catch (error) {
+        warn('memory-together/runtime: failed to release a memory directory grant.', error)
       }
-      pruneKnown()
-      for (const info of Array.from(known.values())) {
-        const agent = info.ref.deref()
-        if (!agent) continue
-        try { syncAgent(agent, 'restore') } catch (error) {
-          warn('memory-together/runtime: failed to restore memory injection for an Agent; ordinary conversation continues.', error)
-        }
-      }
-    } catch (error) {
-      warn('memory-together/runtime: failed to apply the memory switch change; ordinary conversation continues.', error)
     }
   }
 
-  const onCreated = payload => {
+  const releaseAllGrants = () => {
+    for (const session of [...grants.keys()]) releaseGrant(session)
+  }
+
+  const forget = session => {
+    if (!session) return
+    const state = states.get(session)
+    if (state) {
+      state.open = false
+      state.text = ''
+    }
+    states.delete(session)
+    releaseGrant(session)
+  }
+
+  // Settings can be changed by another DSH process. Recheck before
+  // reusing a cached context, even when no local event was delivered.
+  const reconcile = agent => {
+    if (disposed) return false
+    const persisted = isMemoryEnabled()
+    if (persisted !== enabled) onMemoryChange(persisted)
+    if (!enabled) {
+      releaseAllGrants()
+      return false
+    }
+    const state = states.get(agent?.session)
+    if (state && state.revision !== gate.revision) {
+      state.open = false
+      state.text = ''
+      releaseGrant(agent.session)
+      return false
+    }
+    return true
+  }
+
+  const textForAgent = agent => {
+    if (!reconcile(agent)) return ''
+    if (disposed || !agent || !agentAllowed(agent)) return ''
+    const state = states.get(agent.session)
+    return state?.open ? state.text : ''
+  }
+
+  const stateFor = session => {
+    let state = states.get(session)
+    if (!state) {
+      state = { open: true, text: '', promise: null, revision: gate.revision }
+      states.set(session, state)
+    }
+    return state
+  }
+
+  const syncGrant = agent => {
+    const session = agent.session
+    let mode
+    try { mode = ctx.sandboxPolicy.resolve({ session }).mode } catch (error) {
+      warn('memory-together/runtime: failed to resolve the session sandbox mode.', error)
+      releaseGrant(session)
+      return
+    }
+    if (mode !== 'workspace-write') {
+      releaseGrant(session)
+      return
+    }
+    if (grants.get(session)?.revoking) releaseGrant(session)
+    if (grants.has(session)) return
     try {
-      if (payload?.signal?.aborted) return
-      syncAgent(payload?.agent, 'event')
+      const dispose = ctx.sandboxPolicy.registerWritableRoot(session, memoryDirectory)
+      if (typeof dispose !== 'function') throw new TypeError('registerWritableRoot did not return a disposer')
+      grants.set(session, { dispose, revoking: false })
     } catch (error) {
-      // Never let an injection failure reject agent/created: the official
-      // preset must keep working without memory tools/context this round.
-      warn('memory-together/runtime: could not inject long-term memory into the Agent; ordinary conversation continues.', error)
+      warn('memory-together/runtime: failed to grant this session write access to memory/.', error)
     }
   }
 
-  // Emitted after the live Agent was recomposed and the durable selection
-  // was appended. Look the live Agent up by session id and reconcile against
-  // its actual composed preset.
-  const onPresetSelected = sessionId => {
+  const prepare = (agent, signal) => {
+    if (disposed || !agentAllowed(agent)) return Promise.resolve(null)
+    const session = agent.session
+    const state = stateFor(session)
+    if (!state.open) return Promise.resolve(null)
+    if (state.promise) {
+      if (state.text) syncGrant(agent)
+      else if (grants.get(session)?.revoking) releaseGrant(session)
+      return state.promise
+    }
+
+    const startedIn = generation
+    const current = () => !disposed && enabled && generation === startedIn
+      && states.get(session) === state && state.open && !signal?.aborted
+
+    // No plugin-earned write grant survives while this turn is being checked.
+    releaseGrant(session)
+    state.promise = (async () => {
+      let capture
+      try { capture = await snapshots.capture() } catch {
+        return null
+      }
+      if (!current()) return null
+      if (capture?.ok !== true) {
+        return null
+      }
+
+      let text
+      try {
+        const summary = store.ensure()
+        await resolveMemoryTarget()
+        let index = typeof store.readIndex === 'function' ? store.readIndex() : undefined
+        if ((typeof index !== 'string' || !index.trim()) && typeof summary?.index === 'string') {
+          index = summary.index
+        }
+        if (typeof index !== 'string' || !index.trim()) throw new Error('memory index is empty')
+        text = `${GUIDANCE}\n\nMemory directory: ${memoryDirectory}\n\n${index.trim()}`
+      } catch (error) {
+        warn('memory-together/runtime: could not prepare memory context for this turn.', error)
+        return null
+      }
+      if (!current()) return null
+      state.text = text
+      syncGrant(agent)
+      return text
+    })().catch(error => {
+      warn('memory-together/runtime: unexpected memory preparation failure.', error)
+      return null
+    })
+    return state.promise
+  }
+
+  const offContext = ctx.systemPrompt.context({
+    name: CONTEXT_NAME,
+    order: 500,
+    required: true,
+    interpolate: false,
+    text: context => textForAgent(context?.agent),
+  })
+
+  const disposers = [offContext]
+  const listen = (event, listener, options) => {
+    const off = ctx.on(event, listener, options)
+    if (typeof off === 'function') disposers.push(off)
+    return off
+  }
+
+  listen('system-prompt/assemble', async (_presentation, context, next) => {
+    const assembly = await next()
+    try {
+      const agent = context?.agent
+      if (!agent || !reconcile(agent) || context.signal?.aborted || !agentAllowed(agent)) {
+        assembly.contexts = assembly.contexts.filter(entry => entry.name !== CONTEXT_NAME)
+        return assembly
+      }
+      const text = await prepare(agent, context.signal)
+      if (!text || context.signal?.aborted || !reconcile(agent) || textForAgent(agent) !== text) {
+        assembly.contexts = assembly.contexts.filter(entry => entry.name !== CONTEXT_NAME)
+        return assembly
+      }
+      const existing = assembly.contexts.find(entry => entry.name === CONTEXT_NAME)
+      if (existing) {
+        existing.text = text
+        existing.interpolate = false
+      } else {
+        assembly.contexts.push({ name: CONTEXT_NAME, text, interpolate: false })
+      }
+    } catch (error) {
+      warn('memory-together/runtime: failed to add memory context; conversation continues.', error)
+    }
+    return assembly
+  }, { prepend: true })
+
+  listen('session/event', (session, event) => {
+    if (event?.type === 'turn/start') {
+      releaseGrant(session)
+      states.set(session, { open: true, text: '', promise: null, revision: gate.revision })
+      return
+    }
+    if (event?.type === 'turn/end') {
+      const state = states.get(session)
+      if (state) {
+        state.open = false
+        state.text = ''
+      }
+    }
+  })
+
+  listen('session/disposed', session => forget(session))
+  listen('agent/disposed', payload => forget(payload?.agent?.session))
+
+  listen('agent-preset/selected', sessionId => {
     try {
       const agent = ctx?.agents?.get?.(sessionId)
-      if (agent) syncAgent(agent, 'event')
+      if (!agent || agentAllowed(agent)) return
+      forget(agent.session)
     } catch (error) {
-      warn('memory-together/runtime: failed to reconcile memory injection after a preset change; ordinary conversation continues.', error)
+      warn('memory-together/runtime: failed to reconcile a preset change.', error)
     }
+  })
+
+  const checkWrite = session => {
+    const turn = states.get(session)
+    // A throwing host disposer may leave the previous writable root active.
+    if (grants.get(session)?.revoking || (turn && turn.revision !== gate.revision)) throw busyError()
   }
 
-  // First turn of a chat Agent: DSH enters `running` synchronously right
-  // before the request is assembled. This is the only place the chat root is
-  // installed; non-chat presets are handled at created/selected.
-  const onAgentStatus = payload => {
+  const onIntent = (target, actor, next) => {
+    if (!memoryTarget || actor?.host !== undefined || typeof actor?.token !== 'symbol') return next()
+    let inside = false
+    try { inside = ctx.fs.contains(memoryTarget, target) } catch (error) {
+      warn('memory-together/runtime: could not classify a native file write.', error)
+      return next()
+    }
+    if (!inside) return next()
+    checkWrite(actor.agent?.session)
+    if (!gate.beginNativeWrite(actor.token)) throw busyError()
+    return next()
+  }
+
+  listen('fs/write-intent', onIntent, { prepend: true })
+  listen('fs/edit-intent', onIntent, { prepend: true })
+  listen('fs/delete-intent', onIntent, { prepend: true })
+  listen('tools/execute', async (exec, next) => {
+    const touchesMemory = exec?.host === undefined
+      && shellMayTouchMemory(
+        exec?.name,
+        exec?.arguments,
+        memoryDirectory,
+        exec?.agent?.session?.header?.cwd,
+      )
+    const callId = touchesMemory && typeof exec?.callId === 'string' ? exec.callId : null
+    if (callId) activeShellCalls.set(callId, true)
+    const shell = touchesMemory && typeof exec?.token === 'symbol'
     try {
-      if (payload?.status !== 'running') return
-      if (!enabledNow || !allowed.has(CHAT_PRESET)) return
-      const agent = payload?.agent
-      if (!agent || typeof agent !== 'object') return
-      if (resolveAgentPreset(ctx?.agentPresets, agent) !== CHAT_PRESET) return
-      syncAgent(agent, 'running')
+      if (shell) checkWrite(exec.agent?.session)
+      if (shell && !gate.beginNativeWrite(exec.token)) throw busyError()
+      return await next()
+    } finally {
+      if (callId) activeShellCalls.delete(callId)
+      if (shell) gate.endNativeWrite(exec.token)
+      if (typeof exec?.token === 'symbol') gate.endNativeWrite(exec.token)
+    }
+  }, { prepend: true })
+
+  const jobs = typeof ctx?.get === 'function' ? ctx.get('jobs') : ctx?.jobs
+  if (typeof jobs?.events?.subscribe === 'function') {
+    try {
+      const offJobs = jobs.events.subscribe({ owners: 'all' }, event => {
+        const job = event?.job
+        const callId = job?.toolCall?.callId
+        if (!job) return
+        if (event.type === 'registered') {
+          if (trackedShellJobs.has(job.id) || typeof callId !== 'string' || !activeShellCalls.has(callId)) return
+          if (!gate.beginNativeWrite(job.id)) {
+            try { jobs.kill(job.id, job.owner, BUSY_MESSAGE) } catch { /* the tool preflight normally blocks this */ }
+            return
+          }
+          trackedShellJobs.add(job.id)
+          return
+        }
+        if ((event.type === 'settled' || event.type === 'removed') && trackedShellJobs.delete(job.id)) {
+          gate.endNativeWrite(job.id)
+        }
+      })
+      if (typeof offJobs === 'function') disposers.push(offJobs)
     } catch (error) {
-      warn('memory-together/runtime: chat memory injection failed; ordinary conversation continues.', error)
+      warn('memory-together/runtime: could not track background shell jobs.', error)
     }
   }
 
-  let offCreated = null
-  let offSelected = null
-  let offStatus = null
+  function onMemoryChange(payload) {
+    try {
+      enabled = typeof payload === 'boolean'
+        ? payload
+        : typeof payload?.enabled === 'boolean' ? payload.enabled : isMemoryEnabled() !== false
+      generation += 1
+      for (const state of states.values()) {
+        state.open = false
+        state.text = ''
+      }
+      if (!enabled) releaseAllGrants()
+    } catch (error) {
+      warn('memory-together/runtime: failed to apply a memory switch change.', error)
+    }
+  }
+
+  try { memoryEvents.on('change', onMemoryChange) } catch (error) {
+    warn('memory-together/runtime: failed to subscribe to memory switch changes.', error)
+  }
+
+  try {
+    store.ensure()
+    await resolveMemoryTarget()
+  } catch (error) {
+    warn('memory-together/runtime: failed to initialize native memory tracking.', error)
+  }
+
   let cleaned = false
-
-  const unsubscribeMemoryChange = () => {
-    try {
-      if (typeof memoryEvents.off === 'function') memoryEvents.off('change', onMemoryChange)
-      else if (typeof memoryEvents.removeListener === 'function') memoryEvents.removeListener('change', onMemoryChange)
-    } catch (error) { warn('memory-together/runtime: failed to unsubscribe from memory switch changes.', error) }
-  }
-
   const cleanup = () => {
     if (cleaned) return
     cleaned = true
     disposed = true
-    for (const [label, off] of [['agent/created', offCreated], ['agent-preset/selected', offSelected], ['agent/status', offStatus]]) {
-      try { if (typeof off === 'function') off() } catch (error) { warn(`memory-together/runtime: failed to remove the ${label} listener.`, error) }
+    generation += 1
+    for (const off of disposers.splice(0).reverse()) {
+      try { if (typeof off === 'function') off() } catch (error) {
+        warn('memory-together/runtime: failed to remove a runtime listener.', error)
+      }
     }
-    offCreated = null
-    offSelected = null
-    offStatus = null
-    unsubscribeMemoryChange()
-    releaseAll()
-    entries.clear()
-    known.clear()
+    try {
+      if (typeof memoryEvents.off === 'function') memoryEvents.off('change', onMemoryChange)
+      else if (typeof memoryEvents.removeListener === 'function') memoryEvents.removeListener('change', onMemoryChange)
+    } catch (error) {
+      warn('memory-together/runtime: failed to unsubscribe from memory switch changes.', error)
+    }
+    states.clear()
+    for (const job of trackedShellJobs) gate.endNativeWrite(job)
+    trackedShellJobs.clear()
+    releaseAllGrants()
   }
-
-  offCreated = ctx.on('agent/created', onCreated)
-  offSelected = ctx.on('agent-preset/selected', onPresetSelected)
-  offStatus = ctx.on('agent/status', onAgentStatus)
-  try {
-    memoryEvents.on('change', onMemoryChange)
-  } catch (error) {
-    warn('memory-together/runtime: failed to subscribe to memory switch changes.', error)
-  }
-  // Plugin unload/HMR cleanup lives in the plugin's own effect.
   ctx.effect(() => cleanup)
 }

@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
-import { MemoryStore, isMemoryEnabled, setMemoryEnabled } from './memory-store.mjs'
+import { MemoryStore, memorySwitch, setMemoryEnabled } from './memory-store.mjs'
+import { isSnapshotPath, SnapshotStore } from './snapshots.mjs'
 
 export const name = 'memory-together-settings'
 export const inject = ['webServer']
@@ -12,9 +13,9 @@ const ACTIONS = new Set([
   'space',
   'file-read',
   'search',
-  'archive-list',
-  'archive-restore',
-  'archive-delete',
+  'snapshot-list',
+  'snapshot-read',
+  'snapshot-restore',
   'clear',
   'on',
   'off',
@@ -40,7 +41,6 @@ const INVALID_CODES = new Set([
   'invalid_target',
   'invalid_from',
   'invalid_to',
-  'invalid_archive_path',
   'query_too_long',
   'name_too_long',
   'description_too_long',
@@ -53,7 +53,13 @@ const INVALID_CODES = new Set([
   'dangling_link',
   'unsupported_action',
   'protected_path',
-  'archived',
+  'snapshot_not_found',
+])
+const SNAPSHOT_FAILURE_CODES = new Set([
+  'snapshot_corrupt',
+  'capture_failed',
+  'restore_failed',
+  'clear_failed',
 ])
 
 // HTTP responses carry only a stable, path-free code. Store results expose the
@@ -67,9 +73,11 @@ function failure(error) {
     : error && typeof error === 'object'
       ? (typeof error.error === 'string' ? error.error : typeof error.code === 'string' ? error.code : undefined)
       : undefined
-  if (code === 'not_found') return [404, 'not_found']
+  if (code === 'not_found' || code === 'snapshot_not_found') return [404, code]
+  if (code === 'busy') return [409, 'busy']
   if (code === 'conflict') return [409, 'conflict']
   if (typeof code === 'string' && INVALID_CODES.has(code)) return [400, code]
+  if (typeof code === 'string' && SNAPSHOT_FAILURE_CODES.has(code)) return [500, code]
   return [500, 'internal']
 }
 
@@ -109,24 +117,30 @@ function sendFailure(res, error) {
   return sendJson(res, status, { error: code })
 }
 
-export function apply(ctx) {
-  let store = null
-  let ready = false
+export function apply(ctx, options = {}) {
+  let store = options.store ?? null
+  let snapshotStore = options.snapshotStore ?? null
+  let startupError
   // First activation initializes the nine empty topic files once. This is
   // best-effort: a failure only warns and the route is still registered. A
   // later request retries initialization before touching the store.
   try {
-    store = new MemoryStore()
+    store ??= new MemoryStore()
+    snapshotStore ??= new SnapshotStore({ env: process.env, store, fileOps: options.fileOps })
     store.ensure()
-    ready = true
   } catch (error) {
+    startupError = error
     warn(ctx, 'memory-together: failed to initialize memory storage', error)
   }
-  const getStore = () => {
+  const getStore = action => {
     if (!store) store = new MemoryStore()
-    if (!ready) {
-      store.ensure()
-      ready = true
+    if (!snapshotStore) snapshotStore = new SnapshotStore({ env: process.env, store, fileOps: options.fileOps })
+    if (startupError) {
+      const damaged = ['invalid_root_file', 'index_too_long'].includes(startupError.code)
+      if (!damaged || action === 'file-read' || action === 'search') {
+        store.ensure()
+        startupError = null
+      }
     }
     return store
   }
@@ -195,17 +209,16 @@ export function apply(ctx) {
       }
 
       try {
-        const memory = getStore()
+        const memory = getStore(action)
         if (action === 'space') {
-          const listing = await memory.listArchive()
-          if (!listing || listing.ok === false || !Array.isArray(listing.items)) {
-            return sendFailure(res, listing && listing.ok === false ? listing : undefined)
+          const state = memorySwitch()
+          try {
+            const summary = await memory.summary({ includeOccupancy: true })
+            return sendJson(res, 200, { ...state, memory: summary })
+          } catch (error) {
+            if (!['invalid_root_file', 'index_too_long'].includes(error.code)) throw error
+            return sendJson(res, 200, { ...state, memory: null, memoryError: error.code })
           }
-          return sendJson(res, 200, {
-            enabled: Boolean(await isMemoryEnabled()),
-            memory: await memory.summary(),
-            archiveCount: listing.items.length,
-          })
         }
         if (action === 'file-read') {
           if (typeof body.path !== 'string') return sendJson(res, 400, { error: 'invalid_path' })
@@ -224,27 +237,28 @@ export function apply(ctx) {
           if (!result || result.ok === false) return sendFailure(res, result)
           return sendJson(res, 200, result)
         }
-        if (action === 'archive-list') {
-          const listing = await memory.listArchive()
-          if (!listing || listing.ok === false || !Array.isArray(listing.items)) {
-            return sendFailure(res, listing && listing.ok === false ? listing : undefined)
-          }
-          return sendJson(res, 200, { items: listing.items })
+        if (action === 'snapshot-list') {
+          const result = await snapshotStore.list()
+          if (result && result.ok === false) return sendFailure(res, result)
+          return sendJson(res, 200, Array.isArray(result) ? { ok: true, items: result } : result)
         }
-        if (action === 'archive-restore') {
-          if (typeof body.path !== 'string') return sendJson(res, 400, { error: 'invalid_path' })
-          const result = await memory.restoreArchive(body.path)
-          if (!result || result.ok === false) return sendFailure(res, result)
+        if (action === 'snapshot-read') {
+          if (typeof body.id !== 'string' || !body.id) return sendJson(res, 400, { error: 'invalid_request' })
+          if (!isSnapshotPath(body.path)) return sendJson(res, 400, { error: 'invalid_path' })
+          const result = await snapshotStore.read(body.id, body.path)
+          if (result && result.ok === false) return sendFailure(res, result)
+          if (typeof result === 'string') return sendJson(res, 200, { ok: true, id: body.id, path: body.path, content: result })
           return sendJson(res, 200, result)
         }
-        if (action === 'archive-delete') {
-          if (typeof body.path !== 'string') return sendJson(res, 400, { error: 'invalid_path' })
-          const result = await memory.removeArchive(body.path)
-          if (!result || result.ok === false) return sendFailure(res, result)
+        if (action === 'snapshot-restore') {
+          if (typeof body.id !== 'string' || !body.id) return sendJson(res, 400, { error: 'invalid_request' })
+          if (body.path !== undefined && !isSnapshotPath(body.path)) return sendJson(res, 400, { error: 'invalid_path' })
+          const result = await snapshotStore.restore(body.id, body.path === undefined ? {} : { path: body.path })
+          if (result && result.ok === false) return sendFailure(res, result)
           return sendJson(res, 200, result)
         }
         if (action === 'clear') {
-          const result = await memory.clearAll()
+          const result = await snapshotStore.clearAll()
           if (result && result.ok === false) return sendFailure(res, result)
           return sendJson(res, 200, { ok: true })
         }
@@ -255,8 +269,8 @@ export function apply(ctx) {
         // setMemoryEnabled returns a boolean; verify the persisted state
         // instead of interpreting that boolean, so a silent failure (the
         // switch did not actually move) is reported as internal, not success.
-        const enabled = Boolean(await isMemoryEnabled())
-        if (enabled !== desired) return sendFailure(res, { ok: false, error: 'internal' })
+        const { enabled, stateError } = memorySwitch()
+        if (stateError || enabled !== desired) return sendFailure(res, { ok: false, error: 'internal' })
         return sendJson(res, 200, { enabled })
       } catch (error) {
         const [status, code] = failure(error)

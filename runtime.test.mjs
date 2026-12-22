@@ -1,60 +1,47 @@
-// L1 tests for the Memory Together Host runtime injection (`runtime.mjs`).
+// Host-contract tests for the Memory Together runtime plugin.
 //
-// The DSH host packages are not installed in this folder, so a small fake of
-// the Host ctx and per-Agent contexts mirrors the verified rc.4 contracts:
-//   - ctx.agentPresets.composedPreset(agent.ctx) reads the live composition;
-//     presetForSession(agent.session) reads the recorded selection fallback;
-//   - agent/created is serial+awaited with payload { agent, source, signal };
-//   - agent.ctx.effect(fn) runs fn now and owns its returned cleanup;
-//   - agent.ctx.tools.register/setRoot and systemPrompt.context return disposers.
-// `@deepseek-ai/dsh-tools/pipeline` is replaced with a faithful in-memory
-// NativeToolRegistry stub. Everything else — MemoryStore, the real data
-// directory ($DSH_HOME/memory-together), the switch state and memoryEvents —
-// is the real core store in an isolated temporary DSH_HOME.
+// The real runtime, MemoryStore and SnapshotStore run against a temporary
+// DSH_HOME. A small fake of the DSH rc.4 Host mirrors the pieces the runtime
+// is allowed to use:
+//   - ctx.sandboxPolicy.resolve({ session }) and
+//     ctx.sandboxPolicy.registerWritableRoot(session, directory);
+//   - the scoped `system-prompt/assemble` waterfall, whose context carries
+//     `agent` (and the agent's session);
+//   - `session/event` turn boundaries and `agent/disposed` / `session/disposed`;
+//   - `systemPrompt.context` providers plus `refreshContext` under runtime
+//     context suppression.
+//
+// `@deepseek-ai/dsh-atomic-write` is replaced by a faithful tiny file-lock /
+// atomic-write stub so the real SnapshotStore can run. No real DSH process,
+// model, or user memory directory is used.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import path, { dirname, join } from 'node:path'
 
-const PIPELINE_STUB = 'data:text/javascript,' + encodeURIComponent(`
-export class NativeToolRegistry {
-  constructor(label = 'native') { this.label = label; this.entries = new Map(); this.sources = [] }
-  register(tool) {
-    if (this.entries.has(tool.name)) throw new Error('duplicate tool ' + tool.name)
-    this.entries.set(tool.name, tool)
-    let live = true
-    return () => { if (!live) return; live = false; if (this.entries.get(tool.name) === tool) this.entries.delete(tool.name) }
-  }
-  include(source) {
-    this.sources.push(source)
-    let live = true
-    return () => { if (!live) return; live = false; const index = this.sources.indexOf(source); if (index >= 0) this.sources.splice(index, 1) }
-  }
-  getAll(scope) {
-    const merged = new Map(this.entries)
-    for (const source of this.sources) for (const tool of source.getAll(scope)) merged.set(tool.name, tool)
-    return [...merged.values()]
-  }
-  get(name, scope) {
-    for (let index = this.sources.length - 1; index >= 0; index--) {
-      const tool = this.sources[index].get(name, scope)
-      if (tool) return tool
-    }
-    return this.entries.get(name)
-  }
-}
+const ATOMIC_STUB = 'data:text/javascript,' + encodeURIComponent(`
+export const writeFileAtomic = (target, content, options) =>
+  globalThis.__memoryTogetherAtomic.writeFileAtomic(target, content, options)
+export const withFileLock = (lockPath, operation, options) =>
+  globalThis.__memoryTogetherAtomic.withFileLock(lockPath, operation, options)
 `)
 
 const hooks = registerHooks({
   resolve(name, context, next) {
-    if (name === '@deepseek-ai/dsh-tools') {
-      return { shortCircuit: true, url: 'data:text/javascript,export const defineTool = x => x' }
-    }
-    if (name === '@deepseek-ai/dsh-tools/pipeline') {
-      return { shortCircuit: true, url: PIPELINE_STUB }
+    if (name === '@deepseek-ai/dsh-atomic-write') {
+      return { shortCircuit: true, url: ATOMIC_STUB }
     }
     return next(name, context)
   },
@@ -62,31 +49,163 @@ const hooks = registerHooks({
 test.after(() => hooks.deregister())
 
 const runtime = await import('./runtime.mjs')
-const { MEMORY_TOOL_NAMES } = await import('./memory-tools.mjs')
-const { MemoryStore, memoryEvents, isMemoryEnabled, setMemoryEnabled } = await import('./memory-store.mjs')
-const { NativeToolRegistry } = await import('@deepseek-ai/dsh-tools/pipeline')
+const {
+  MemoryStore,
+  ROOTS,
+  memoryFilesDirectory,
+  isMemoryEnabled,
+  setMemoryEnabled,
+  memoryEvents,
+} = await import('./memory-store.mjs')
+const { MemoryMutationGate, SnapshotStore } = await import('./snapshots.mjs')
 
-const OFFICIAL = ['standard', 'chat', 'ptc', 'minimal', 'cordis']
-const TOOL_NAMES = ['memory_recall', 'memory_write']
+const OFFICIAL_PRESETS = ['standard', 'chat', 'ptc', 'minimal', 'cordis']
 const CONTEXT_NAME = 'memory-together'
-const GUIDANCE = readFileSync(new URL('./guidance.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n').trim()
-const BODY_SENTINEL = 'BODY_SENTINEL_PLAYS_THE_PIANO_AFTER_WORK'
+const GUIDANCE = readFileSync(new URL('./guidance.md', import.meta.url), 'utf8')
+  .replaceAll('\r\n', '\n')
+  .trim()
+const ROOT_NAME = 'Interests and desires'
+const DESC_V1 = 'Learning piano; weekly lesson on Wednesday.'
+const DESC_V2 = 'Piano practice, music theory, and Chopin.'
+const BODY_V1 = 'ROOT_BODY_SENTINEL_ALPHA Learning piano, with a weekly lesson on Wednesday.'
+const BODY_V2 = 'ROOT_BODY_SENTINEL_GAMMA Piano and music theory.'
+const CHILD_V1 = 'CHILD_BODY_SENTINEL_BETA Chopin nocturnes.'
+const CHILD_V2 = 'CHILD_BODY_SENTINEL_DELTA Practices every evening.'
+const canonicalRoot = store => realpathSync.native(store.root)
 
-function createRuntimeHost(t, { config, start = true } = {}) {
+const NATIVE_TOOLS = {
+  standard: ['read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'bash', 'web_search', 'web_fetch'],
+  chat: ['web_search', 'web_fetch', 'cua_run_code'],
+  ptc: ['run_code', 'read', 'write', 'edit', 'apply_patch', 'glob', 'grep'],
+  minimal: ['bash', 'read_file', 'write_file'],
+  cordis: ['read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'cua_run_code'],
+}
+
+function rootDocument(name, description, body) {
+  return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}`
+}
+
+function writeRoot(rootDir, file, { name, description, body }) {
+  writeFileSync(join(rootDir, file), rootDocument(name, description, body))
+}
+
+function writeChild(rootDir, file, content) {
+  const target = join(rootDir, file)
+  mkdirSync(dirname(target), { recursive: true })
+  writeFileSync(target, content)
+}
+
+function snapshotManifests(store) {
+  try {
+    return readdirSync(join(store.dataDir, 'snapshots', 'manifests'))
+      .filter(name => name.endsWith('.json'))
+      .sort()
+  } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+function mentionsDirectory(text, directory) {
+  const json = JSON.stringify(directory)
+  const variants = [
+    directory,
+    directory.replaceAll('\\', '/'),
+    json.slice(1, -1),
+  ]
+  return variants.some(value => text.includes(value))
+}
+
+function memoryContext(assembly) {
+  const matches = assembly.contexts.filter(context => context.name === CONTEXT_NAME)
+  assert.ok(matches.length <= 1, 'the memory context must be unique within one assembly')
+  const context = matches[0]
+  // DSH drops empty contexts at render time. A registered required provider
+  // may leave an empty placeholder during a paused turn; that is not an
+  // injected memory context.
+  return context && typeof context.text === 'string' && context.text.length > 0 ? context : undefined
+}
+
+function assertMemoryContext(assembly, store, { roots = store.summary().roots, description, absent = [] } = {}) {
+  const context = memoryContext(assembly)
+  assert.ok(context, 'memory-together context must be present')
+  assert.equal(typeof context.text, 'string')
+  const text = context.text
+
+  assert.ok(path.isAbsolute(store.root), 'the memory directory must be absolute')
+  assert.ok(text.includes(GUIDANCE), 'the English guidance from guidance.md must be injected')
+  const physicalDirectory = canonicalRoot(store)
+  assert.ok(mentionsDirectory(text, physicalDirectory), `the absolute memory directory must be injected: ${physicalDirectory}`)
+  assert.equal(roots.length, ROOTS.length)
+  for (const root of roots) {
+    assert.ok(text.includes(root.path), `missing root path ${root.path}`)
+    assert.ok(text.includes(root.name), `missing root title ${root.name}`)
+    assert.ok(text.includes(root.description), `missing root description ${root.description}`)
+  }
+  if (description !== undefined) assert.ok(text.includes(description), `missing description ${description}`)
+  for (const piece of absent) assert.equal(text.includes(piece), false, `must not include ${piece}`)
+  assert.equal(text.includes('memory_recall'), false, 'the prompt must not mention the removed memory_recall tool')
+  assert.equal(text.includes('memory_write'), false, 'the prompt must not mention the removed memory_write tool')
+  assert.equal(text.includes(path.join(store.dataDir, 'snapshots')), false, 'snapshots must not be injected')
+  return text
+}
+
+function assertNativeUntouched(agent, expectedTools) {
+  assert.deepEqual(agent.toolCalls.register, [], 'the runtime must not register dedicated tools')
+  assert.deepEqual(agent.toolCalls.setRoot, [], 'the runtime must not replace or wrap an Agent tool root')
+  assert.equal(agent.rootInstalled(), false)
+  assert.deepEqual(agent.toolNames(), [...expectedTools].sort())
+}
+
+function createRuntimeHost(t) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'memory-together-runtime-')))
   const workspace = join(home, 'workspace')
   mkdirSync(workspace, { recursive: true })
-  const previous = process.env.DSH_HOME
+  const previousHome = process.env.DSH_HOME
   process.env.DSH_HOME = home
+
+  const previousAtomic = globalThis.__memoryTogetherAtomic
+  const atomic = {
+    lockCalls: [],
+    writes: [],
+    holdNextLock: null,
+    failNextManifestWrite: 0,
+  }
+  globalThis.__memoryTogetherAtomic = {
+    async writeFileAtomic(target, content, options = {}) {
+      atomic.writes.push({ target, options })
+      if (atomic.failNextManifestWrite > 0 && target.endsWith('.json') && /(?:^|[\\/])snapshots[\\/]manifests[\\/]/.test(target)) {
+        atomic.failNextManifestWrite -= 1
+        throw Object.assign(new Error('simulated snapshot manifest write failure'), { code: 'ENOSPC' })
+      }
+      await fs.mkdir(dirname(target), { recursive: true })
+      await fs.writeFile(target, content, options)
+    },
+    async withFileLock(lockPath, operation, options) {
+      atomic.lockCalls.push({ lockPath, options })
+      const held = atomic.holdNextLock
+      if (held) {
+        atomic.holdNextLock = null
+        await held
+      }
+      return operation()
+    },
+  }
 
   const handlers = new Map()
   const effects = []
   const warnings = []
-  const presetByCtx = new WeakMap()
-  const presetBySession = new WeakMap()
   const liveAgents = new Map()
-  let failComposed = false
-  let failRecorded = false
+  const liveSessions = new WeakSet()
+  const modeBySession = new WeakMap()
+  const presetByContext = new WeakMap()
+  const presetBySession = new WeakMap()
+  const registrations = new WeakMap()
+  const registerCalls = []
+  const jobListeners = new Set()
+  const killedJobs = []
+  const globalPromptContexts = new Map()
+  let runtimeContextSuppressed = false
   let hostDisposed = false
   let restored = false
 
@@ -98,26 +217,130 @@ function createRuntimeHost(t, { config, start = true } = {}) {
     if (list.length === 0) handlers.delete(event)
   }
 
+  const addRegistration = (session, directory, external) => {
+    assert.equal(typeof directory, 'string')
+    assert.ok(path.isAbsolute(directory), `writable root must be absolute: ${directory}`)
+    assert.equal(directory.includes('\0'), false)
+    assert.ok(liveSessions.has(session), 'a grant requires the exact live Session object')
+    const token = Symbol(directory)
+    let map = registrations.get(session)
+    if (!map) {
+      map = new Map()
+      registrations.set(session, map)
+    }
+    const entry = { directory, external, disposed: false }
+    map.set(token, entry)
+    let live = true
+    return () => {
+      if (!live) return
+      live = false
+      entry.disposed = true
+      const current = registrations.get(session)
+      if (!current) return
+      current.delete(token)
+      if (current.size === 0) registrations.delete(session)
+    }
+  }
+
+  const entriesFor = session => [...(registrations.get(session)?.values() ?? [])]
+  const fsService = {
+    async resolve(value) {
+      return { path: realpathSync.native(path.resolve(value)) }
+    },
+    contains(parent, child) {
+      if (typeof parent?.path !== 'string' || typeof child?.path !== 'string') return false
+      const relative = path.relative(parent.path, child.path)
+      return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
+    },
+  }
+  const sandboxPolicy = {
+    resolve(request = {}) {
+      const session = request.session
+      const mode = request.mode ?? (session ? modeBySession.get(session) : undefined) ?? 'read-only'
+      const extra = session ? [...new Set(entriesFor(session).map(entry => entry.directory))] : []
+      return {
+        mode,
+        workspaceRoot: workspace,
+        ...(extra.length > 0 ? { additionalWritableRoots: extra } : {}),
+        ...(session ? { sessionId: session.id } : {}),
+      }
+    },
+    registerWritableRoot(session, directory) {
+      const call = { session, directory, disposed: false }
+      registerCalls.push(call)
+      const dispose = addRegistration(session, directory, false)
+      return () => {
+        call.disposed = true
+        dispose()
+      }
+    },
+  }
+  const jobs = {
+    events: {
+      subscribe(_filter, listener) {
+        jobListeners.add(listener)
+        return () => jobListeners.delete(listener)
+      },
+    },
+    kill(id, owner, reason) {
+      killedJobs.push({ id, owner, reason })
+      return 'requested'
+    },
+  }
+
+  const systemPrompt = {
+    context(definition) {
+      if (globalPromptContexts.has(definition.name)) {
+        throw new Error(`duplicate prompt context ${definition.name}`)
+      }
+      globalPromptContexts.set(definition.name, definition)
+      return ctx.effect(() => () => {
+        if (globalPromptContexts.get(definition.name) === definition) globalPromptContexts.delete(definition.name)
+      })
+    },
+    variable() {
+      return () => {}
+    },
+    suppressRuntimeContext() {
+      runtimeContextSuppressed = true
+      return ctx.effect(() => () => {
+        runtimeContextSuppressed = false
+      })
+    },
+  }
+
   const ctx = {
     logger: {
-      warn(...args) { warnings.push(args.map(value => value instanceof Error ? value.message : String(value)).join(' ')) },
-      info() {}, debug() {},
+      warn(...args) {
+        warnings.push(args.map(value => value instanceof Error ? value.message : String(value)).join(' '))
+      },
+      info() {},
+      debug() {},
+      error(...args) {
+        warnings.push(args.map(value => value instanceof Error ? value.message : String(value)).join(' '))
+      },
     },
-    // Host services named by inject. Only agentPresets and agents are read by the runtime.
-    tools: {}, systemPrompt: {},
-    agents: { get(id) { return liveAgents.get(id) } },
+    sandboxPolicy,
+    jobs,
+    fs: fsService,
+    systemPrompt,
+    agents: { get: id => liveAgents.get(id) },
     agentPresets: {
-      composedPreset(agentCtx) {
-        if (failComposed) throw new Error('composed boom')
-        return presetByCtx.get(agentCtx)
-      },
-      presetForSession(session) {
-        if (failRecorded) throw new Error('recorded boom')
-        return presetBySession.get(session) ?? null
-      },
+      composedPreset: agentCtx => presetByContext.get(agentCtx),
+      presetForSession: session => presetBySession.get(session) ?? null,
     },
-    on(event, fn) {
-      handlers.set(event, [...(handlers.get(event) ?? []), fn])
+    get(name) {
+      if (name === 'sandboxPolicy') return sandboxPolicy
+      if (name === 'systemPrompt') return systemPrompt
+      if (name === 'jobs') return jobs
+      return undefined
+    },
+    on(event, fn, options) {
+      const list = handlers.get(event) ?? []
+      const prepend = options === true || (options && typeof options === 'object' && options.prepend === true)
+      if (prepend) list.unshift(fn)
+      else list.push(fn)
+      handlers.set(event, list)
       return () => removeHandler(event, fn)
     },
     effect(fn) {
@@ -126,7 +349,7 @@ function createRuntimeHost(t, { config, start = true } = {}) {
       const stop = () => {
         if (!live) return
         live = false
-        cleanup?.()
+        if (typeof cleanup === 'function') cleanup()
       }
       effects.push(stop)
       return stop
@@ -136,8 +359,16 @@ function createRuntimeHost(t, { config, start = true } = {}) {
   const disposeHost = () => {
     if (hostDisposed) return
     hostDisposed = true
+    for (const fn of [...(handlers.get('dispose') ?? [])]) {
+      try {
+        fn()
+      } catch (error) {
+        warnings.push(error instanceof Error ? error.message : String(error))
+      }
+    }
     for (const stop of effects.splice(0).reverse()) stop()
     handlers.clear()
+    jobListeners.clear()
   }
 
   const restore = () => {
@@ -145,101 +376,164 @@ function createRuntimeHost(t, { config, start = true } = {}) {
     if (restored) return
     restored = true
     try {
-      if (previous === undefined) delete process.env.DSH_HOME
-      else process.env.DSH_HOME = previous
+      if (previousHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousHome
+      if (previousAtomic === undefined) delete globalThis.__memoryTogetherAtomic
+      else globalThis.__memoryTogetherAtomic = previousAtomic
     } finally {
       rmSync(home, { recursive: true, force: true })
     }
   }
   t.after(restore)
 
+  const emit = (event, ...args) => {
+    for (const fn of [...(handlers.get(event) ?? [])]) fn(...args)
+  }
+
+  const resolvePromptContext = (definition, agentState, signal) => ({
+    name: definition.name,
+    text: typeof definition.text === 'function'
+      ? definition.text({ agent: agentState.agent, signal })
+      : definition.text,
+    ...(definition.interpolate !== undefined ? { interpolate: definition.interpolate } : {}),
+  })
+
   const h = {
-    home, workspace, ctx, warnings, handlers, effects, presetByCtx, presetBySession, liveAgents,
-    disposeHost, restore,
-    setFailComposed(value) { failComposed = value === true },
-    setFailRecorded(value) { failRecorded = value === true },
-    start(cfg) { runtime.apply(ctx, cfg ?? config) },
-    // Simulates the preset registry's blank-session switch: DSH recomposes
-    // the same live Agent in place and then emits agent-preset/selected.
-    select(agent, nextPreset, { emit = true } = {}) {
-      presetByCtx.set(agent.ctx, nextPreset)
-      presetBySession.set(agent.session, nextPreset)
-      if (emit) for (const fn of [...(handlers.get('agent-preset/selected') ?? [])]) fn(agent.session.id, nextPreset)
+    home,
+    workspace,
+    ctx,
+    handlers,
+    warnings,
+    atomic,
+    killedJobs,
+    sandbox: {
+      resolve: request => sandboxPolicy.resolve(request),
+      calls: registerCalls,
+      callsFor: session => registerCalls.filter(call => call.session === session),
+      activeRoots: session => [...new Set(entriesFor(session).map(entry => entry.directory))].sort(),
+      pluginRoots: session => [...new Set(entriesFor(session).filter(entry => !entry.external).map(entry => entry.directory))].sort(),
+      activePluginCount: session => entriesFor(session).filter(entry => !entry.external).length,
+      grantExternal(session, directory) {
+        return addRegistration(session, directory, true)
+      },
     },
-    // Plugin unload followed by a fresh plugin application on the same Host
-    // services and live Agents (what HMR does for the plugin scope).
-    restart(cfg) {
-      hostDisposed = false
-      runtime.apply(ctx, cfg ?? config)
+    disposeHost,
+    restore,
+    holdNextSnapshotLock() {
+      let release
+      const promise = new Promise(resolve => { release = resolve })
+      atomic.holdNextLock = promise
+      return {
+        release() {
+          if (atomic.holdNextLock === promise) atomic.holdNextLock = null
+          release()
+        },
+      }
     },
-    enabled(enabled) { setMemoryEnabled(enabled === true) },
-    makeAgent({ id = 's1', preset, recorded, failAtToolRegister = 0, failAtContext = false, failAtSetRoot = false } = {}) {
+    failNextSnapshotWrite() {
+      atomic.failNextManifestWrite += 1
+    },
+    suppressRuntimeContext(value = true) {
+      runtimeContextSuppressed = value === true
+    },
+    async start(config) {
+      await runtime.apply(ctx, config ?? {})
+    },
+    runTool(exec, body) {
+      const waterfall = [...(handlers.get('tools/execute') ?? [])]
+      let index = 0
+      const dispatch = () => {
+        const fn = waterfall[index++]
+        if (!fn) return Promise.resolve(body())
+        let called = false
+        return Promise.resolve().then(() => fn(exec, () => {
+          if (called) throw new Error('next() called multiple times')
+          called = true
+          return dispatch()
+        }))
+      }
+      return dispatch()
+    },
+    emitIntent(event, target, actor) {
+      const waterfall = [...(handlers.get(event) ?? [])]
+      let index = 0
+      const dispatch = () => {
+        const fn = waterfall[index++]
+        if (!fn) return Promise.resolve(undefined)
+        let called = false
+        return Promise.resolve().then(() => fn(target, actor, () => {
+          if (called) throw new Error('next() called multiple times')
+          called = true
+          return dispatch()
+        }))
+      }
+      return dispatch()
+    },
+    emitJob(type, job) {
+      for (const listener of [...jobListeners]) listener({ type, job })
+    },
+    makeAgent({ id = 's1', preset = 'standard', mode = 'workspace-write', nativeTools } = {}) {
       const session = { id, header: { cwd: workspace } }
-      const tools = new Map()
-      const contexts = new Map()
-      const variables = []
+      liveSessions.add(session)
+      modeBySession.set(session, mode)
+      const hostToolNames = nativeTools ?? NATIVE_TOOLS[preset] ?? NATIVE_TOOLS.standard
+      const hostTools = new Map(hostToolNames.map(name => [name, { name, native: true }]))
+      const registeredTools = new Map()
+      const promptContexts = new Map()
       const scopeStops = []
-      let registerCalls = 0
-      let contextCalls = 0
+      const toolCalls = { register: [], setRoot: [] }
+      let rootRegistry = null
       let scopeDisposed = false
-      // What the Host/preset layers would offer to this Agent. The chat root
-      // wrapper must filter these down to web_search/web_fetch + memory tools.
-      const hostTools = new Map(['web_search', 'web_fetch', 'cua_run_code', 'bash', 'read_file'].map(toolName => [toolName, { name: toolName, host: true }]))
-      let root = null
-      let rootDisposeCalls = 0
-      let rootDispose = null
-      let setRootCalls = 0
-      // Minimal faithful ToolsService scope: register() fills the Agent layer;
-      // setRoot() gives the root a live source of host + Agent registrations;
-      // get/getAll route through the selected root once one is installed.
+      let sequence = 0
       const toolService = {
         register(tool) {
-          registerCalls += 1
-          if (failAtToolRegister && registerCalls === failAtToolRegister) throw new Error('register boom')
-          if (tools.has(tool.name)) throw new Error('duplicate tool ' + tool.name)
-          tools.set(tool.name, tool)
+          toolCalls.register.push(tool)
+          if (registeredTools.has(tool.name)) throw new Error(`duplicate tool ${tool.name}`)
+          registeredTools.set(tool.name, tool)
           let live = true
-          return () => { if (!live) return; live = false; if (tools.get(tool.name) === tool) tools.delete(tool.name) }
-        },
-        setRoot(registry) {
-          setRootCalls += 1
-          if (failAtSetRoot) throw new Error('setRoot boom')
-          if (root) throw new Error('Only one root tool registry may be installed in each scope')
-          registry.include({
-            get: (toolName, scope) => hostTools.get(toolName) ?? tools.get(toolName),
-            getAll: () => [...hostTools.values(), ...tools.values()],
-          })
-          root = registry
-          let live = true
-          rootDispose = () => {
-            rootDisposeCalls += 1
+          return () => {
             if (!live) return
             live = false
-            root = null
-            rootDispose = null
+            if (registeredTools.get(tool.name) === tool) registeredTools.delete(tool.name)
           }
-          return rootDispose
         },
-        get(toolName, scope) {
-          if (root) return root.get(toolName, scope)
-          return tools.get(toolName) ?? hostTools.get(toolName)
+        setRoot(registry) {
+          toolCalls.setRoot.push(registry)
+          const previous = rootRegistry
+          rootRegistry = registry
+          let live = true
+          return () => {
+            if (!live) return
+            live = false
+            if (rootRegistry === registry) rootRegistry = previous
+          }
+        },
+        get(name, scope) {
+          if (rootRegistry) return rootRegistry.get(name, scope)
+          return registeredTools.get(name) ?? hostTools.get(name)
         },
         getAll(scope) {
-          if (root) return root.getAll(scope)
-          return [...hostTools.values(), ...tools.values()]
+          if (rootRegistry) return rootRegistry.getAll(scope)
+          return [...hostTools.values(), ...registeredTools.values()]
         },
       }
       const agentCtx = {
         tools: toolService,
         systemPrompt: {
-          variable(variableName) { variables.push(variableName) },
-          context(value) {
-            contextCalls += 1
-            if (failAtContext) throw new Error('context boom')
-            if (contexts.has(value.name)) throw new Error('duplicate context ' + value.name)
-            contexts.set(value.name, value)
-            let live = true
-            return () => { if (!live) return; live = false; if (contexts.get(value.name) === value) contexts.delete(value.name) }
+          context(definition) {
+            if (promptContexts.has(definition.name)) {
+              throw new Error(`duplicate prompt context ${definition.name}`)
+            }
+            promptContexts.set(definition.name, definition)
+            return agentCtx.effect(() => () => {
+              if (promptContexts.get(definition.name) === definition) promptContexts.delete(definition.name)
+            })
+          },
+          suppressRuntimeContext() {
+            runtimeContextSuppressed = true
+            return agentCtx.effect(() => () => {
+              runtimeContextSuppressed = false
+            })
           },
         },
         effect(fn) {
@@ -248,960 +542,862 @@ function createRuntimeHost(t, { config, start = true } = {}) {
           const stop = () => {
             if (!live) return
             live = false
-            cleanup?.()
+            if (typeof cleanup === 'function') cleanup()
           }
           scopeStops.push(stop)
           return stop
         },
       }
       const agent = { id, session, ctx: agentCtx }
-      if (preset !== undefined) presetByCtx.set(agentCtx, preset)
-      if (recorded !== undefined) presetBySession.set(session, recorded)
       liveAgents.set(id, agent)
-      return {
-        agent, session, ctx: agentCtx, tools, toolService, hostTools, contexts, variables, scopeStops,
-        names: () => [...tools.keys()].sort(),
+      presetByContext.set(agentCtx, preset)
+      presetBySession.set(session, preset)
+      const state = {
+        agent,
+        session,
+        ctx: agentCtx,
+        toolService,
+        promptContexts,
+        hostTools,
+        toolCalls,
+        scopeStops,
         toolNames: () => toolService.getAll().map(tool => tool.name).sort(),
-        text: () => contexts.get(CONTEXT_NAME)?.text({ agent }),
-        context: () => contexts.get(CONTEXT_NAME),
-        registerCalls: () => registerCalls,
-        contextCalls: () => contextCalls,
-        setRootCalls: () => setRootCalls,
-        rootInstalled: () => root !== null,
-        rootDisposeCalls: () => rootDisposeCalls,
+        rootInstalled: () => rootRegistry !== null,
         scopeDisposed: () => scopeDisposed,
-        // Simulates Agent disposal: Cordis disposes the Agent scope's effects.
-        disposeScope() {
-          if (scopeDisposed) return
-          scopeDisposed = true
-          if (liveAgents.get(id) === agent) liveAgents.delete(id)
-          for (const stop of scopeStops.splice(0).reverse()) stop()
-          // Cordis also disposes the setRoot effect owned by the Agent scope.
-          if (rootDispose) rootDispose()
-        },
+        nextSeq: () => ++sequence,
       }
+      return state
     },
-    async emitCreated(agent, extra = {}) {
+    async emitCreated(agentState, extra = {}) {
       for (const fn of [...(handlers.get('agent/created') ?? [])]) {
-        await fn({ agent, source: 'startup', signal: new AbortController().signal, ...extra })
+        await fn({ agent: agentState.agent, source: 'startup', signal: new AbortController().signal, ...extra })
       }
     },
-    emitStatus(agent, status = 'running') {
-      for (const fn of [...(handlers.get('agent/status') ?? [])]) fn({ agent, status })
+    emitStatus(agentState, status = 'running') {
+      emit('agent/status', { agent: agentState.agent, status })
+    },
+    selectPreset(agentState, preset) {
+      presetByContext.set(agentState.agent.ctx, preset)
+      presetBySession.set(agentState.session, preset)
+      emit('agent-preset/selected', agentState.agent.id, preset)
+    },
+    beginTurn(agentState, turn = 1) {
+      const event = { type: 'turn/start', seq: agentState.nextSeq(), time: Date.now(), data: { turn } }
+      emit('session/event', agentState.session, event)
+    },
+    endTurn(agentState, turn = 1) {
+      const event = { type: 'turn/end', seq: agentState.nextSeq(), time: Date.now(), data: { turn, reason: { kind: 'completed' } } }
+      emit('session/event', agentState.session, event)
+    },
+    emitAgentDisposed(agentState) {
+      if (liveAgents.get(agentState.agent.id) === agentState.agent) liveAgents.delete(agentState.agent.id)
+      liveSessions.delete(agentState.session)
+      for (const stop of agentState.scopeStops.splice(0).reverse()) stop()
+      emit('agent/disposed', { agent: agentState.agent })
+    },
+    emitSessionDisposed(session) {
+      liveSessions.delete(session)
+      emit('session/disposed', session)
+    },
+    async assemble(agentState, { signal = new AbortController().signal, extraContexts = [] } = {}) {
+      const contextBase = { agent: agentState.agent, signal }
+      const providers = new Map([...globalPromptContexts, ...agentState.promptContexts])
+      const contexts = [
+        { name: 'native-directory', text: `Working directory: ${workspace}`, interpolate: false },
+        ...[...providers.entries()]
+          .filter(([, definition]) => !runtimeContextSuppressed || definition.required === true)
+          .sort((a, b) => (a[1].order ?? 500) - (b[1].order ?? 500))
+          .map(([, definition]) => resolvePromptContext(definition, agentState, signal)),
+        ...extraContexts,
+      ]
+      const assembly = {
+        sections: [{ name: 'harness:identity', order: -1000, text: 'Native system prompt.' }],
+        contexts,
+        variables: {},
+      }
+      const waterfall = [...(handlers.get('system-prompt/assemble') ?? [])]
+      let index = 0
+      const dispatch = () => {
+        const fn = waterfall[index++]
+        if (!fn) return Promise.resolve(assembly)
+        let called = false
+        const next = () => {
+          if (called) throw new Error('next() called multiple times')
+          called = true
+          return dispatch()
+        }
+        return Promise.resolve(fn(assembly, contextBase, next))
+      }
+      const presented = await dispatch()
+      const result = presented ?? assembly
+      return {
+        sections: result.sections ?? assembly.sections,
+        contexts: result.contexts ?? assembly.contexts,
+        variables: result.variables ?? {},
+        tools: agentState.toolService.getAll().map(tool => ({ name: tool.name })),
+      }
+    },
+    refreshContext(assembly, agentState, { signal = new AbortController().signal } = {}) {
+      const providers = new Map([...globalPromptContexts, ...agentState.promptContexts])
+      const contexts = []
+      for (const accepted of assembly.contexts) {
+        const provider = providers.get(accepted.name)
+        if (runtimeContextSuppressed && provider?.required !== true) continue
+        contexts.push(provider === undefined ? accepted : resolvePromptContext(provider, agentState, signal))
+      }
+      for (const [name, provider] of providers) {
+        if (provider.required !== true || contexts.some(context => context.name === name)) continue
+        contexts.push(resolvePromptContext(provider, agentState, signal))
+      }
+      return { ...assembly, contexts }
     },
   }
-  if (start) h.start()
+
   return h
 }
 
-// ---------------------------------------------------------------------------
-// Package surface and pure helpers
-// ---------------------------------------------------------------------------
-
-test('runtime surface: new names only, frozen allowlists, no legacy or SQLite identifiers', () => {
-  assert.equal(runtime.name, 'memory-together-runtime')
-  assert.deepEqual(runtime.inject, ['agentPresets', 'tools', 'systemPrompt', 'agents'])
-  assert.deepEqual([...runtime.DEFAULT_PRESET_IDS], OFFICIAL)
-  assert.equal(Object.isFrozen(runtime.DEFAULT_PRESET_IDS), true)
-  assert.deepEqual([...runtime.CHAT_TOOL_ALLOWLIST], ['web_search', 'web_fetch', 'memory_recall', 'memory_write'])
-  assert.equal(Object.isFrozen(runtime.CHAT_TOOL_ALLOWLIST), true)
-  assert.equal(runtime.CONTEXT_NAME, 'memory-together')
-  for (const key of ['apply', 'resolvePresetIds', 'resolveAgentPreset', 'createChatToolRoot']) {
-    assert.equal(typeof runtime[key], 'function', key)
-  }
-  assert.deepEqual([...MEMORY_TOOL_NAMES], TOOL_NAMES)
-
-  for (const file of ['./runtime.mjs', './memory-tools.mjs']) {
-    const source = readFileSync(new URL(file, import.meta.url), 'utf8')
-    assert.doesNotMatch(source, /explore[_ -]?together/i, file)
-    assert.doesNotMatch(source, /explore_together_|dsh-explore|ka-explore/i, file)
-    assert.doesNotMatch(source, /better-sqlite3|node:sqlite|\.sqlite|from ['"]\.\/store\.mjs|profiles\.mjs|evidence\.mjs/i, file)
-  }
-})
-
-test('resolvePresetIds defaults, overrides, deduplicates and rejects invalid config', () => {
-  assert.deepEqual(runtime.resolvePresetIds(), OFFICIAL)
-  assert.deepEqual(runtime.resolvePresetIds(undefined), OFFICIAL)
-  assert.deepEqual(runtime.resolvePresetIds(null), OFFICIAL)
-  assert.deepEqual(runtime.resolvePresetIds({}), OFFICIAL)
-  const defaults = runtime.resolvePresetIds()
-  assert.notEqual(defaults, runtime.DEFAULT_PRESET_IDS)
-  defaults.push('mutated')
-  assert.deepEqual([...runtime.DEFAULT_PRESET_IDS], OFFICIAL)
-
-  assert.deepEqual(runtime.resolvePresetIds({ presets: ['custom', 'chat'] }), ['custom', 'chat'])
-  assert.deepEqual(runtime.resolvePresetIds({ presets: [' custom ', 'chat', 'custom'] }), ['custom', 'chat'])
-  assert.deepEqual(runtime.resolvePresetIds({ presets: [] }), [])
-
-  for (const bad of [{ presets: 'standard' }, { presets: [1] }, { presets: [''] }, { presets: ['  '] }, { presets: [null] }, { presets: {} }, [], 'standard', 3]) {
-    assert.throws(() => runtime.resolvePresetIds(bad), TypeError, JSON.stringify(bad))
-  }
-})
-
-test('resolveAgentPreset prefers the live composed preset and falls back to the recorded selection', () => {
-  const byCtx = new WeakMap()
-  const bySession = new WeakMap()
-  const agentPresets = {
-    composedPreset: agentCtx => byCtx.get(agentCtx),
-    presetForSession: session => bySession.get(session) ?? null,
-  }
-  const agentCtx = {}
-  const session = {}
-  const agent = { ctx: agentCtx, session }
-  assert.equal(runtime.resolveAgentPreset(agentPresets, agent), null)
-
-  bySession.set(session, 'minimal')
-  assert.equal(runtime.resolveAgentPreset(agentPresets, agent), 'minimal')
-  byCtx.set(agentCtx, 'standard')
-  assert.equal(runtime.resolveAgentPreset(agentPresets, agent), 'standard')
-  byCtx.set(agentCtx, 'custom')
-  assert.equal(runtime.resolveAgentPreset(agentPresets, agent), 'custom')
-  byCtx.set(agentCtx, '')
-  assert.equal(runtime.resolveAgentPreset(agentPresets, agent), 'minimal')
-
-  // A throwing live reader falls back to the recorded selection; both
-  // throwing returns null and never escapes.
-  assert.equal(runtime.resolveAgentPreset({
-    composedPreset() { throw new Error('composed boom') },
-    presetForSession() { return 'ptc' },
-  }, agent), 'ptc')
-  assert.equal(runtime.resolveAgentPreset({
-    composedPreset() { throw new Error('composed boom') },
-    presetForSession() { throw new Error('recorded boom') },
-  }, agent), null)
-  assert.equal(runtime.resolveAgentPreset(undefined, agent), null)
-  assert.equal(runtime.resolveAgentPreset({}, {}), null)
-})
-
-test('createChatToolRoot filters both registered and included tools to the web + memory allowlist', () => {
-  const base = new NativeToolRegistry('unit chat root')
-  const root = runtime.createChatToolRoot(base)
-  const tool = toolName => ({ name: toolName })
-  const offFetch = root.register(tool('web_fetch'))
-  const offCode = root.register(tool('cua_run_code'))
-  const included = [tool('web_search'), tool('bash'), tool('memory_recall')]
-  const offInclude = root.include({
-    get: toolName => included.find(item => item.name === toolName),
-    getAll: () => included,
-  })
-  // A later Agent-scope registration becomes visible through the same root,
-  // just like the memory tools attached after setRoot for chat.
-  const offWrite = root.register(tool('memory_write'))
-  assert.deepEqual(root.getAll().map(item => item.name).sort(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
-  assert.equal(root.get('web_search').name, 'web_search')
-  assert.equal(root.get('web_fetch').name, 'web_fetch')
-  assert.equal(root.get('memory_recall').name, 'memory_recall')
-  assert.equal(root.get('memory_write').name, 'memory_write')
-  assert.equal(root.get('cua_run_code'), undefined)
-  assert.equal(root.get('bash'), undefined)
-  assert.equal(root.get('read_file'), undefined)
-
-  // register/include disposers are the base registry's own disposers.
-  offFetch()
-  offInclude()
-  offWrite()
-  assert.deepEqual(root.getAll(), [])
-  offCode()
-
-  // The default base is a real NativeToolRegistry from the pipeline module.
-  const own = runtime.createChatToolRoot()
-  own.register(tool('web_search'))
-  own.register(tool('bash'))
-  own.register(tool('memory_recall'))
-  assert.deepEqual(own.getAll().map(item => item.name).sort(), ['memory_recall', 'web_search'])
-})
+function seedMemory(store) {
+  store.ensure()
+  writeRoot(store.root, 'interests.md', { name: ROOT_NAME, description: DESC_V1, body: BODY_V1 })
+  writeChild(store.root, 'interests/piano.md', CHILD_V1)
+  return store.summary().roots
+}
 
 // ---------------------------------------------------------------------------
-// Default injection across the five official presets
+// Native tools and chat neutrality
 // ---------------------------------------------------------------------------
 
-test('default allowlist injects only the five official presets with one context + two tools, index without bodies', async t => {
-  const h = createRuntimeHost(t, { start: false })
-  // Seed real memory: a unique root body and description. The context must
-  // carry the description (in MEMORY.md) but never the body.
-  const seed = new MemoryStore()
-  seed.ensure()
-  const written = seed.write({
-    operations: [{
-      action: 'replace',
-      path: 'interests.md',
-      content: BODY_SENTINEL,
-      name: 'Interests and desires',
-      description: 'DESC_SENTINEL_PIANO',
-    }],
-  })
-  assert.equal(written.ok, true, JSON.stringify(written))
-  assert.equal(isMemoryEnabled(), true)
+test('native tool systems stay untouched for every preset; chat gets no deferred setRoot special case', async t => {
+  const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  const roots = seedMemory(store)
+  await h.start()
 
-  h.start()
-  assert.deepEqual([...(h.handlers.get('agent/created') ?? [])].length, 1)
-  assert.deepEqual([...(h.handlers.get('agent-preset/selected') ?? [])].length, 1)
-  assert.deepEqual([...(h.handlers.get('agent/status') ?? [])].length, 1)
+  for (const preset of OFFICIAL_PRESETS) {
+    const agent = h.makeAgent({ id: `preset-${preset}`, preset })
+    const nativeTools = agent.toolNames()
+    await h.emitCreated(agent.agent)
+    h.beginTurn(agent, 1)
+    const assembly = await h.assemble(agent)
 
-  const agents = new Map()
-  const firstToolObjects = new Map()
-  for (const preset of OFFICIAL) {
-    const a = h.makeAgent({ id: 's-' + preset, preset })
-    agents.set(preset, a)
-    await h.emitCreated(a.agent)
+    assertMemoryContext(assembly, store, { roots, description: DESC_V1, absent: [BODY_V1, CHILD_V1] })
+    assertNativeUntouched(agent, nativeTools)
+    assert.equal(assembly.tools.some(tool => tool.name === 'memory_recall' || tool.name === 'memory_write'), false)
+
     if (preset === 'chat') {
-      // chat is deferred to agent/status:running: nothing is attached and no
-      // root is installed from agent/created.
-      assert.equal(a.tools.size, 0, 'chat tools before running')
-      assert.equal(a.contexts.size, 0, 'chat context before running')
-      assert.equal(a.setRootCalls(), 0)
-      assert.equal(a.rootInstalled(), false)
-      h.emitStatus(a.agent, 'running')
+      // Chat receives memory context at assembly without first entering
+      // agent/status:running and without a filtered or replacement tool root.
+      assert.equal(agent.toolCalls.setRoot.length, 0)
+      assert.equal(agent.toolCalls.register.length, 0)
+      h.emitStatus(agent, 'running')
+      assertNativeUntouched(agent, nativeTools)
+      const afterStatus = await h.assemble(agent)
+      assertMemoryContext(afterStatus, store, { roots, description: DESC_V1, absent: [BODY_V1, CHILD_V1] })
     }
-    assert.deepEqual(a.names(), TOOL_NAMES, preset)
-    assert.equal(a.tools.size, 2, preset)
-    assert.equal(a.contexts.size, 1, preset)
-    assert.equal(a.registerCalls(), 2, preset)
-    assert.equal(a.contextCalls(), 1, preset)
-    assert.equal(a.variables.length, 0, preset)
-    const context = a.context()
-    assert.equal(context.name, CONTEXT_NAME, preset)
-    assert.equal(context.order, 500, preset)
-    assert.equal(context.required, true, preset)
-    assert.equal(context.interpolate, false, preset)
-    assert.equal(typeof context.text, 'function', preset)
-
-    const text = a.text()
-    const index = new MemoryStore().readIndex()
-    assert.equal(text, `${GUIDANCE}\n\n${index.trim()}`, preset)
-    assert.ok(text.startsWith(GUIDANCE), preset)
-    assert.match(text, /\*\*Nine topics\*\*/)
-    assert.match(text, /\*\*memory_recall: reading and searching\*\*/)
-    assert.match(text, /\*\*memory_write: autonomous maintenance\*\*/)
-    assert.match(text, /When to search/)
-    assert.ok(text.includes('interests.md'), preset)
-    assert.ok(text.includes('Interests and desires'), preset)
-    assert.ok(text.includes('DESC_SENTINEL_PIANO'), preset)
-    assert.equal(text.includes(BODY_SENTINEL), false, `${preset} context must not contain root bodies`)
-
-    firstToolObjects.set(preset, a.tools.get('memory_recall'))
-    for (const tool of a.tools.values()) {
-      assert.equal(tool.host, 'independent')
-      assert.deepEqual(tool.output.schema, { type: 'string' })
-      assert.equal(tool.output.render({}, 'text')[0].type, 'text')
-    }
+    h.endTurn(agent, 1)
   }
 
-  // Every Agent received freshly built definitions (no shared tool objects).
-  const recallTools = [...agents.values()].map(a => a.tools.get('memory_recall'))
-  assert.equal(new Set(recallTools).size, OFFICIAL.length)
-  const contexts = [...agents.values()].map(a => a.context())
-  assert.equal(new Set(contexts).size, OFFICIAL.length)
+  const custom = h.makeAgent({ id: 'preset-custom', preset: 'custom', mode: 'workspace-write' })
+  h.beginTurn(custom, 1)
+  const skipped = await h.assemble(custom)
+  assert.equal(memoryContext(skipped), undefined)
+  assert.deepEqual(h.sandbox.pluginRoots(custom.session), [])
 
-  // Every Agent owns exactly one Agent-scope effect (for chat, the same
-  // effect also installs the filtered root before the context/tools).
-  for (const preset of OFFICIAL) {
-    assert.equal(agents.get(preset).scopeStops.length, 1, preset)
-  }
+  h.selectPreset(custom, 'standard')
+  const allowed = await h.assemble(custom)
+  assertMemoryContext(allowed, store, { roots, description: DESC_V1, absent: [BODY_V1, CHILD_V1] })
+  assert.deepEqual(h.sandbox.pluginRoots(custom.session), [canonicalRoot(store)])
 
-  // chat's Agent-scoped filtered root exposes its two official tools + memory.
-  const chat = agents.get('chat')
-  assert.equal(chat.setRootCalls(), 1)
-  assert.equal(chat.rootInstalled(), true)
-  assert.deepEqual(chat.toolNames(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
-  assert.ok(chat.toolService.get('web_search'))
-  assert.ok(chat.toolService.get('web_fetch'))
-  assert.ok(chat.toolService.get('memory_recall'))
-  assert.ok(chat.toolService.get('memory_write'))
-  for (const hidden of ['cua_run_code', 'bash', 'read_file']) assert.equal(chat.toolService.get(hidden), undefined, hidden)
-
-  // Custom, internal, legacy-looking and empty preset ids are never injected.
-  for (const preset of ['custom', 'cua-mcp', 'legacy-together', '']) {
-    const a = h.makeAgent({ id: 's-denied-' + (preset || 'empty'), preset })
-    await h.emitCreated(a.agent)
-    assert.equal(a.tools.size, 0, `preset ${JSON.stringify(preset)}`)
-    assert.equal(a.contexts.size, 0, `preset ${JSON.stringify(preset)}`)
-    assert.equal(a.registerCalls(), 0, `preset ${JSON.stringify(preset)}`)
-    assert.equal(a.setRootCalls(), 0, `preset ${JSON.stringify(preset)}`)
-  }
-  const unknown = h.makeAgent({ id: 's-unknown' })
-  await h.emitCreated(unknown.agent)
-  assert.equal(unknown.tools.size, 0)
-  assert.equal(unknown.contexts.size, 0)
+  h.selectPreset(custom, 'custom')
+  const removed = await h.assemble(custom)
+  assert.equal(memoryContext(removed), undefined)
+  assert.deepEqual(h.sandbox.pluginRoots(custom.session), [])
+  h.endTurn(custom, 1)
   assert.equal(h.warnings.length, 0)
+})
 
-  // The context is dynamic: a later write changes the next rendered context
-  // without re-attaching any tool/context.
-  const update = new MemoryStore().write({
-    operations: [{ action: 'setMeta', path: 'interests.md', description: 'DESC_SENTINEL_UPDATED' }],
+// ---------------------------------------------------------------------------
+// Per-turn snapshot check, prompt injection, reuse and refresh
+// ---------------------------------------------------------------------------
+
+test('first assembly awaits snapshot capture, injects guidance + absolute directory + index without bodies, reuses the turn, and refreshes on the next turn', async t => {
+  const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  const rootsV1 = seedMemory(store)
+  await h.start()
+
+  const agent = h.makeAgent({ id: 's-main', preset: 'standard', mode: 'workspace-write' })
+  const nativeTools = agent.toolNames()
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent, 1)
+
+  const gate = h.holdNextSnapshotLock()
+  let settled = false
+  const pending = h.assemble(agent).then(value => {
+    settled = true
+    return value
   })
-  assert.equal(update.ok, true, JSON.stringify(update))
-  const refreshed = agents.get('standard').text()
-  assert.ok(refreshed.startsWith(GUIDANCE + '\n\n'))
-  assert.ok(refreshed.includes('DESC_SENTINEL_UPDATED'))
-  assert.equal(refreshed.includes('DESC_SENTINEL_PIANO'), false)
-  assert.equal(refreshed.includes(BODY_SENTINEL), false)
-  assert.equal(agents.get('standard').contextCalls(), 1)
-  assert.equal(agents.get('standard').registerCalls(), 2)
-})
+  await new Promise(resolve => setImmediate(resolve))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settled, false, 'prompt assembly must wait for the snapshot check before returning')
+  assert.equal(snapshotManifests(store).length, 0)
 
-test('preset resolution through the live Host: recorded fallback, composed preference, throwing reader fallback', async t => {
-  const h = createRuntimeHost(t)
-  const recordedOnly = h.makeAgent({ id: 's-recorded', recorded: 'minimal' })
-  await h.emitCreated(recordedOnly.agent)
-  assert.deepEqual(recordedOnly.names(), TOOL_NAMES)
-  assert.equal(recordedOnly.contexts.size, 1)
+  gate.release()
+  const first = await pending
+  assert.equal(settled, true)
+  assert.equal(snapshotManifests(store).length, 1)
+  const locksAfterFirst = h.atomic.lockCalls.length
+  assert.equal(locksAfterFirst, 1)
+  assertNativeUntouched(agent, nativeTools)
+  assert.equal(first.contexts.find(context => context.name === 'native-directory').text, `Working directory: ${h.workspace}`)
+  assert.equal(first.sections[0].text, 'Native system prompt.')
+  const textV1 = assertMemoryContext(first, store, {
+    roots: rootsV1,
+    description: DESC_V1,
+    absent: [DESC_V2, BODY_V1, BODY_V2, CHILD_V1, CHILD_V2, 'interests/piano.md'],
+  })
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
+  assert.equal(h.sandbox.activePluginCount(agent.session), 1)
 
-  const composedWins = h.makeAgent({ id: 's-wins', preset: 'standard', recorded: 'custom' })
-  await h.emitCreated(composedWins.agent)
-  assert.equal(composedWins.contexts.size, 1)
+  // A native file edit later in the same turn must not re-check the snapshot
+  // or refresh the injected index; this turn reuses its prepared result.
+  writeRoot(store.root, 'interests.md', { name: ROOT_NAME, description: DESC_V2, body: BODY_V2 })
+  writeChild(store.root, 'interests/piano.md', CHILD_V2)
+  const rootsV2 = store.summary().roots
 
-  const composedCustom = h.makeAgent({ id: 's-custom-wins', preset: 'custom', recorded: 'standard' })
-  await h.emitCreated(composedCustom.agent)
-  assert.equal(composedCustom.contexts.size, 0)
-  assert.equal(composedCustom.tools.size, 0)
+  const second = await h.assemble(agent)
+  const textV1Again = assertMemoryContext(second, store, {
+    roots: rootsV1,
+    description: DESC_V1,
+    absent: [DESC_V2, BODY_V2, CHILD_V2, 'interests/piano.md'],
+  })
+  assert.equal(textV1Again, textV1)
+  assert.equal(snapshotManifests(store).length, 1)
+  assert.equal(h.atomic.lockCalls.length, locksAfterFirst)
+  assertNativeUntouched(agent, nativeTools)
+  assert.equal(h.sandbox.activePluginCount(agent.session), 1)
 
-  // A throwing live reader falls back to the recorded selection and never
-  // rejects agent/created.
-  h.setFailComposed(true)
-  const fallback = h.makeAgent({ id: 's-throws', preset: 'standard', recorded: 'minimal' })
-  await assert.doesNotReject(() => h.emitCreated(fallback.agent))
-  assert.equal(fallback.contexts.size, 1)
-  assert.deepEqual(fallback.names(), TOOL_NAMES)
-  h.setFailComposed(false)
+  // The next turn checks a fresh snapshot and refreshes the index.
+  h.endTurn(agent, 1)
+  h.beginTurn(agent, 2)
+  const third = await h.assemble(agent)
+  const textV2 = assertMemoryContext(third, store, {
+    roots: rootsV2,
+    description: DESC_V2,
+    absent: [DESC_V1, BODY_V1, BODY_V2, CHILD_V1, CHILD_V2, 'interests/piano.md'],
+  })
+  assert.notEqual(textV2, textV1)
+  assert.equal(snapshotManifests(store).length, 2)
+  assert.equal(h.atomic.lockCalls.length, locksAfterFirst + 1)
+  assert.equal(h.sandbox.activePluginCount(agent.session), 1)
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
+  assertNativeUntouched(agent, nativeTools)
 
-  // Both readers throwing: creation still resolves, nothing is injected.
-  h.setFailComposed(true)
-  h.setFailRecorded(true)
-  const blind = h.makeAgent({ id: 's-blind', preset: 'standard' })
-  await assert.doesNotReject(() => h.emitCreated(blind.agent))
-  assert.equal(blind.contexts.size, 0)
-  assert.equal(blind.tools.size, 0)
-  h.setFailRecorded(false)
-  h.setFailComposed(false)
+  // An unchanged turn still checks, but SnapshotStore deduplicates the manifest.
+  h.endTurn(agent, 2)
+  h.beginTurn(agent, 3)
+  const fourth = await h.assemble(agent)
+  assertMemoryContext(fourth, store, { roots: rootsV2, description: DESC_V2, absent: [DESC_V1, BODY_V2, CHILD_V2] })
+  assert.equal(snapshotManifests(store).length, 2)
   assert.equal(h.warnings.length, 0)
 })
 
-test('config.presets overrides the allowlist; an empty override disables injection everywhere', async t => {
-  const customHost = createRuntimeHost(t, { config: { presets: ['custom', 'chat'] } })
-  const custom = customHost.makeAgent({ id: 's-custom', preset: 'custom' })
-  await customHost.emitCreated(custom.agent)
-  assert.deepEqual(custom.names(), TOOL_NAMES)
-  assert.equal(custom.contexts.size, 1)
-  const chat = customHost.makeAgent({ id: 's-chat', preset: 'chat' })
-  await customHost.emitCreated(chat.agent)
-  assert.equal(chat.contexts.size, 0) // chat defers to agent/status:running
-  customHost.emitStatus(chat.agent, 'running')
-  assert.equal(chat.contexts.size, 1)
-  assert.deepEqual(chat.names(), TOOL_NAMES)
-  assert.equal(chat.rootInstalled(), true)
-  const standard = customHost.makeAgent({ id: 's-standard', preset: 'standard' })
-  await customHost.emitCreated(standard.agent)
-  assert.equal(standard.contexts.size, 0)
-  assert.equal(standard.tools.size, 0)
-  assert.equal(standard.setRootCalls(), 0)
-  assert.equal(customHost.warnings.length, 0)
-  customHost.disposeHost()
-  customHost.restore()
-
-  // Empty allowlist: neither created, running nor selection injects anything.
-  const none = createRuntimeHost(t, { config: { presets: [] } })
-  const skipped = none.makeAgent({ id: 's-any', preset: 'standard' })
-  await none.emitCreated(skipped.agent)
-  assert.equal(skipped.contexts.size, 0)
-  assert.equal(skipped.tools.size, 0)
-  none.select(skipped.agent, 'ptc')
-  assert.equal(skipped.tools.size, 0)
-  assert.equal(skipped.contexts.size, 0)
-  const skippedChat = none.makeAgent({ id: 's-any-chat', preset: 'chat' })
-  await none.emitCreated(skippedChat.agent)
-  none.emitStatus(skippedChat.agent, 'running')
-  assert.equal(skippedChat.tools.size, 0)
-  assert.equal(skippedChat.contexts.size, 0)
-  assert.equal(skippedChat.setRootCalls(), 0)
-  assert.equal(skippedChat.rootInstalled(), false)
-  none.disposeHost()
-  none.restore()
-
-  // Invalid overrides fail activation before registering any listener.
-  const bare = createRuntimeHost(t, { start: false })
-  for (const bad of [{ presets: 'standard' }, { presets: [1] }, { presets: [''] }, { presets: ['  '] }, { presets: [null] }, { presets: {} }, [], 'standard', 3]) {
-    assert.throws(() => bare.start(bad), TypeError, JSON.stringify(bad))
-  }
-  assert.equal((bare.handlers.get('agent/created') ?? []).length, 0)
-  assert.equal((bare.handlers.get('agent/status') ?? []).length, 0)
-  // The same host still accepts a valid default configuration afterwards.
-  bare.start(undefined)
-  const cordis = bare.makeAgent({ id: 's-default', preset: 'cordis' })
-  await bare.emitCreated(cordis.agent)
-  assert.equal(cordis.contexts.size, 1)
-  assert.deepEqual(cordis.names(), TOOL_NAMES)
-})
-
-// ---------------------------------------------------------------------------
-// Idempotence, replacement and preset switching
-// ---------------------------------------------------------------------------
-
-test('repeated agent/created is idempotent; a new Agent object for the same session replaces the old injection', async t => {
+test('expanding root bodies and child files leaves the complete memory context text and size unchanged', async t => {
   const h = createRuntimeHost(t)
-  const a = h.makeAgent({ id: 's1', preset: 'standard' })
-  await h.emitCreated(a.agent)
-  await h.emitCreated(a.agent, { source: 'resume' })
-  await Promise.all([h.emitCreated(a.agent), h.emitCreated(a.agent)])
-  assert.equal(a.registerCalls(), 2)
-  assert.equal(a.contexts.size, 1)
-  assert.equal(a.tools.size, 2)
-  assert.equal(a.scopeStops.length, 1)
-  const firstContext = a.context()
-  const firstRecall = a.tools.get('memory_recall')
-  const firstWrite = a.tools.get('memory_write')
+  const store = new MemoryStore()
+  store.ensure()
+  const fixedRoots = ROOTS.map((root, index) => ({
+    path: root.path,
+    name: root.name,
+    description: `Fixed summary ${index + 1}.`,
+  }))
+  for (const root of fixedRoots) writeRoot(store.root, root.path, { ...root, body: '' })
+  await h.start()
 
-  // Duplicate created after selection of the same preset is still a no-op.
-  h.select(a.agent, 'standard')
-  await h.emitCreated(a.agent)
-  assert.equal(a.registerCalls(), 2)
-  assert.equal(a.context(), firstContext)
-  assert.equal(a.tools.get('memory_recall'), firstRecall)
-  assert.equal(a.scopeStops.length, 1)
-
-  const replacement = h.makeAgent({ id: 's1', preset: 'standard' })
-  await h.emitCreated(replacement.agent)
-  assert.equal(replacement.contexts.size, 1)
-  assert.equal(replacement.tools.size, 2)
-  assert.equal(replacement.registerCalls(), 2)
-  assert.equal(replacement.scopeStops.length, 1)
-  assert.notEqual(replacement.context(), firstContext)
-  assert.notEqual(replacement.tools.get('memory_recall'), firstRecall)
-  assert.notEqual(replacement.tools.get('memory_write'), firstWrite)
-  // The old Agent object lost its injection when replaced.
-  assert.equal(a.contexts.size, 0)
-  assert.equal(a.tools.size, 0)
-
-  await h.emitCreated(replacement.agent)
-  assert.equal(replacement.registerCalls(), 2)
-  assert.equal(replacement.contexts.size, 1)
-  assert.equal(replacement.tools.size, 2)
-  assert.equal(h.warnings.length, 0)
-})
-
-test('agent-preset/selected reconciles a live rebinding: unchanged no-op, allowed rebuild, custom releases', async t => {
-  const h = createRuntimeHost(t)
-  assert.equal((h.handlers.get('agent-preset/selected') ?? []).length, 1)
-  const a = h.makeAgent({ id: 's-live', preset: 'standard' })
-  await h.emitCreated(a.agent)
-  assert.equal(a.registerCalls(), 2)
-  assert.equal(a.contexts.size, 1)
-  const firstContext = a.context()
-  const firstTools = new Map(a.tools)
-
-  // Selecting the same preset (e.g. recording the default on the first turn)
-  // is a no-op: nothing is disposed or registered again.
-  h.select(a.agent, 'standard')
-  assert.equal(a.registerCalls(), 2)
-  assert.equal(a.contexts.size, 1)
-  assert.equal(a.context(), firstContext)
-  assert.equal(a.scopeStops.length, 1)
-
-  // standard -> minimal (both allowed, non-chat): release the old context/tools
-  // and register fresh objects for the rebound live Agent.
-  h.select(a.agent, 'minimal')
-  assert.equal(a.registerCalls(), 4)
-  assert.deepEqual(a.names(), TOOL_NAMES)
-  assert.equal(a.contexts.size, 1)
-  assert.notEqual(a.context(), firstContext)
-  assert.notEqual(a.tools.get('memory_recall'), firstTools.get('memory_recall'))
-  assert.notEqual(a.tools.get('memory_write'), firstTools.get('memory_write'))
-  assert.equal(a.scopeStops.length, 2)
-  assert.equal(a.context().required, true)
-  assert.equal(a.text(), `${GUIDANCE}\n\n${new MemoryStore().readIndex().trim()}`)
-  assert.equal(a.setRootCalls(), 0, 'non-chat presets never install a root')
-
-  // minimal -> custom: the injection is released, so the custom preset cannot
-  // see memory tools or the required context on the same live Agent.
-  h.select(a.agent, 'custom')
-  assert.equal(a.tools.size, 0)
-  assert.equal(a.contexts.size, 0)
-
-  // custom -> ptc: injected once again with fresh registrations.
-  h.select(a.agent, 'ptc')
-  assert.deepEqual(a.names(), TOOL_NAMES)
-  assert.equal(a.contexts.size, 1)
-  assert.equal(a.registerCalls(), 6)
-  assert.equal(a.context().required, true)
-  assert.equal(a.scopeStops.length, 3)
-
-  // Selection events for sessions without a live Agent are ignored safely.
-  for (const fn of [...(h.handlers.get('agent-preset/selected') ?? [])]) {
-    assert.doesNotThrow(() => fn('s-no-live-agent', 'standard'))
+  const agent = h.makeAgent({ id: 's-stable-context', preset: 'standard', mode: 'workspace-write' })
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent, 1)
+  const beforeText = assertMemoryContext(await h.assemble(agent), store, { roots: fixedRoots })
+  const before = {
+    index: store.readIndex(),
+    text: beforeText,
+    codePoints: [...beforeText].length,
+    utf8Bytes: Buffer.byteLength(beforeText, 'utf8'),
   }
 
-  // A late duplicate created for the already-injected live Agent is still a
-  // no-op, and no warning was emitted during any reconciliation.
-  await h.emitCreated(a.agent)
-  assert.equal(a.registerCalls(), 6)
-  assert.equal(a.contexts.size, 1)
+  for (const [index, root] of fixedRoots.entries()) {
+    writeRoot(store.root, root.path, {
+      ...root,
+      body: `ROOT_BODY_SENTINEL_${index} ${'记'.repeat(2000)}`,
+    })
+  }
+  const childFiles = ROOTS.slice(0, 6).flatMap((root, index) => (
+    ['a', 'b'].map(suffix => ({
+      path: `${root.path.slice(0, -3)}/detail/${String(index).padStart(2, '0')}-${suffix}.md`,
+      content: `CHILD_BODY_SENTINEL_${index}_${suffix} ${'子'.repeat(400)}`,
+    }))
+  ))
+  for (const file of childFiles) writeChild(store.root, file.path, file.content)
+
+  h.endTurn(agent, 1)
+  h.beginTurn(agent, 2)
+  const afterText = assertMemoryContext(await h.assemble(agent), store, { roots: fixedRoots })
+  assert.equal(store.readIndex(), before.index)
+  assert.equal(afterText, before.text)
+  assert.equal([...afterText].length, before.codePoints)
+  assert.equal(Buffer.byteLength(afterText, 'utf8'), before.utf8Bytes)
+  assert.equal(afterText.includes('ROOT_BODY_SENTINEL_'), false)
+  assert.equal(afterText.includes('CHILD_BODY_SENTINEL_'), false)
+  for (const file of childFiles) assert.equal(afterText.includes(file.path), false)
+  assert.deepEqual(store.summary().roots, fixedRoots)
   assert.equal(h.warnings.length, 0)
 })
 
 // ---------------------------------------------------------------------------
-// chat: deferred filtered root
+// Runtime-context suppression and refreshContext
 // ---------------------------------------------------------------------------
 
-test('chat defers to agent/status:running: no attach/setRoot before, filtered root + two tools after', async t => {
+test('memory context survives refreshContext when runtime context suppression is enabled', async t => {
   const h = createRuntimeHost(t)
-  assert.equal((h.handlers.get('agent/status') ?? []).length, 1)
-  const a = h.makeAgent({ id: 's-chat', preset: 'chat' })
-  await h.emitCreated(a.agent)
-  assert.equal(a.tools.size, 0)
-  assert.equal(a.contexts.size, 0)
-  assert.equal(a.setRootCalls(), 0)
-  assert.equal(a.rootInstalled(), false)
+  const store = new MemoryStore()
+  const roots = seedMemory(store)
+  // A normal optional context must still be dropped by suppression; this
+  // checks that the fake Host mirrors DSH refreshContext rather than merely
+  // preserving every context.
+  h.ctx.systemPrompt.context({ name: 'optional-native', order: 20, text: 'Optional native context.' })
+  h.suppressRuntimeContext(true)
+  await h.start()
 
-  // Non-running statuses do nothing.
-  h.emitStatus(a.agent, 'idle')
-  h.emitStatus(a.agent, 'ready')
-  assert.equal(a.setRootCalls(), 0)
-  assert.equal(a.tools.size, 0)
-  assert.equal(a.contexts.size, 0)
+  const agent = h.makeAgent({ id: 's-suppressed', preset: 'standard', mode: 'workspace-write' })
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent, 1)
 
-  // First turn: the registry enters running synchronously; the listener
-  // installs the filtered root first and then the context + two tools.
-  h.emitStatus(a.agent, 'running')
-  assert.equal(a.setRootCalls(), 1)
-  assert.equal(a.rootInstalled(), true)
-  assert.equal(a.scopeStops.length, 1)
-  assert.equal(a.registerCalls(), 2)
-  assert.equal(a.tools.size, 2)
-  assert.equal(a.contexts.size, 1)
-  const context = a.context()
-  assert.equal(context.name, CONTEXT_NAME)
-  assert.equal(context.order, 500)
-  assert.equal(context.required, true)
-  assert.equal(context.interpolate, false)
-  assert.equal(a.text(), `${GUIDANCE}\n\n${new MemoryStore().readIndex().trim()}`)
+  const assembled = await h.assemble(agent)
+  assert.equal(assembled.contexts.some(context => context.name === 'optional-native'), false)
+  assertMemoryContext(assembled, store, { roots, description: DESC_V1, absent: [BODY_V1, CHILD_V1] })
 
-  // The filtered native root admits chat's two official tools + our two and
-  // filters out everything else (cua_run_code, bash, read_file, ...).
-  assert.deepEqual(a.toolNames(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
-  assert.ok(a.toolService.get('web_search'))
-  assert.ok(a.toolService.get('web_fetch'))
-  assert.ok(a.toolService.get('memory_recall'))
-  assert.ok(a.toolService.get('memory_write'))
-  for (const hidden of ['cua_run_code', 'bash', 'read_file']) assert.equal(a.toolService.get(hidden), undefined, hidden)
-
-  // Further running statuses / a repeated selection of the same chat preset
-  // do not reinstall the root or duplicate tools/context.
-  h.emitStatus(a.agent, 'running')
-  h.select(a.agent, 'chat')
-  h.emitStatus(a.agent, 'running')
-  assert.equal(a.setRootCalls(), 1)
-  assert.equal(a.registerCalls(), 2)
-  assert.equal(a.contexts.size, 1)
-  assert.equal(a.tools.size, 2)
-  assert.equal(a.rootDisposeCalls(), 0)
-  assert.equal(a.scopeStops.length, 1)
-  assert.equal(h.warnings.length, 0)
+  const refreshed = h.refreshContext(assembled, agent)
+  assert.equal(refreshed.contexts.some(context => context.name === 'optional-native'), false)
+  assertMemoryContext(refreshed, store, { roots, description: DESC_V1, absent: [BODY_V1, CHILD_V1] })
 })
 
-test('blank-session switches: chat never installs early; standard->chat releases then installs at running; chat->ptc attaches directly', async t => {
+// ---------------------------------------------------------------------------
+// Snapshot failure pauses this turn and retries next turn
+// ---------------------------------------------------------------------------
+
+test('snapshot failure suppresses injection and the plugin grant for the whole turn, conversation continues, and the next turn recovers', async t => {
   const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  const rootsV1 = seedMemory(store)
+  await h.start()
 
-  // chat (blank) -> custom: neither created nor selected installs root or tools.
-  const c1 = h.makeAgent({ id: 's-chat-custom', preset: 'chat' })
-  await h.emitCreated(c1.agent)
-  h.select(c1.agent, 'custom')
-  assert.equal(c1.setRootCalls(), 0)
-  assert.equal(c1.rootInstalled(), false)
-  assert.equal(c1.tools.size, 0)
-  assert.equal(c1.contexts.size, 0)
-  h.emitStatus(c1.agent, 'running') // custom preset: the status handler ignores it
-  assert.equal(c1.setRootCalls(), 0)
-  assert.equal(c1.tools.size, 0)
-  assert.equal(c1.contexts.size, 0)
+  const agent = h.makeAgent({ id: 's-failure', preset: 'standard', mode: 'workspace-write' })
+  const nativeTools = agent.toolNames()
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent, 1)
+  const first = await h.assemble(agent)
+  assertMemoryContext(first, store, { roots: rootsV1, description: DESC_V1, absent: [BODY_V1, CHILD_V1] })
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
 
-  // chat (blank) -> ptc: an allowed non-chat preset attaches immediately on
-  // the selection event, without any chat root.
-  const c2 = h.makeAgent({ id: 's-chat-ptc', preset: 'chat' })
-  await h.emitCreated(c2.agent)
-  h.select(c2.agent, 'ptc')
-  assert.equal(c2.setRootCalls(), 0)
-  assert.equal(c2.rootInstalled(), false)
-  assert.deepEqual(c2.names(), TOOL_NAMES)
-  assert.equal(c2.contexts.size, 1)
-  assert.equal(c2.scopeStops.length, 1)
-  h.emitStatus(c2.agent, 'running')
-  assert.equal(c2.setRootCalls(), 0)
-  assert.deepEqual(c2.names(), TOOL_NAMES)
-  assert.equal(c2.contexts.size, 1)
+  const extraDirectory = join(h.home, 'existing-extra-permission')
+  mkdirSync(extraDirectory, { recursive: true })
+  const disposeExternal = h.sandbox.grantExternal(agent.session, extraDirectory)
 
-  // standard (attached at created) -> chat (blank): the old injection is
-  // released on selection; nothing is attached or installed until running.
-  const c3 = h.makeAgent({ id: 's-standard-chat', preset: 'standard' })
-  await h.emitCreated(c3.agent)
-  assert.deepEqual(c3.names(), TOOL_NAMES)
-  assert.equal(c3.contexts.size, 1)
-  assert.equal(c3.registerCalls(), 2)
-  h.select(c3.agent, 'chat')
-  assert.equal(c3.tools.size, 0)
-  assert.equal(c3.contexts.size, 0)
-  assert.equal(c3.setRootCalls(), 0)
-  assert.equal(c3.rootInstalled(), false)
-  assert.equal(c3.scopeStops.length, 1) // the released standard effect only
+  writeRoot(store.root, 'interests.md', { name: ROOT_NAME, description: DESC_V2, body: BODY_V2 })
+  const rootsV2 = store.summary().roots
+  h.endTurn(agent, 1)
 
-  h.emitStatus(c3.agent, 'running')
-  assert.equal(c3.setRootCalls(), 1)
-  assert.equal(c3.rootInstalled(), true)
-  assert.equal(c3.scopeStops.length, 2) // released standard effect + one chat effect
-  assert.equal(c3.registerCalls(), 4)
-  assert.deepEqual(c3.names(), TOOL_NAMES)
-  assert.equal(c3.contexts.size, 1)
-  assert.equal(c3.context().required, true)
-  assert.deepEqual(c3.toolNames(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
+  h.failNextSnapshotWrite()
+  h.beginTurn(agent, 2)
+  const failed = await h.assemble(agent)
+  assert.equal(memoryContext(failed), undefined, 'a failed snapshot must omit memory injection for this turn')
+  assert.equal(failed.contexts.find(context => context.name === 'native-directory').text, `Working directory: ${h.workspace}`)
+  assert.equal(failed.sections[0].text, 'Native system prompt.')
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session), [], 'the plugin grant must be paused when the snapshot fails')
+  assert.deepEqual(h.sandbox.activeRoots(agent.session), [extraDirectory], 'unrelated grants must remain effective')
+  assert.equal(snapshotManifests(store).length, 1)
+  assertNativeUntouched(agent, nativeTools)
 
-  // chat (running) -> standard: the chat root stays on the Agent scope, the
-  // memory context/tools are rebuilt for the new preset.
-  h.select(c3.agent, 'standard')
-  assert.equal(c3.rootInstalled(), true)
-  assert.equal(c3.rootDisposeCalls(), 0)
-  assert.deepEqual(c3.names(), TOOL_NAMES)
-  assert.equal(c3.contexts.size, 1)
-  assert.equal(c3.registerCalls(), 6)
-  assert.equal(c3.setRootCalls(), 1)
-  // The root still filters the tools even though the live preset is now standard.
-  assert.deepEqual(c3.toolNames(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
-  assert.equal(h.warnings.length, 0)
+  // Even after the underlying write failure clears, this turn stays paused.
+  const secondAttempt = await h.assemble(agent)
+  assert.equal(memoryContext(secondAttempt), undefined)
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session), [])
+  assert.equal(snapshotManifests(store).length, 1)
+  assert.equal(secondAttempt.sections[0].text, 'Native system prompt.')
+  assertNativeUntouched(agent, nativeTools)
+
+  h.endTurn(agent, 2)
+  h.beginTurn(agent, 3)
+  const recovered = await h.assemble(agent)
+  assertMemoryContext(recovered, store, {
+    roots: rootsV2,
+    description: DESC_V2,
+    absent: [DESC_V1, BODY_V1, BODY_V2, CHILD_V1, CHILD_V2],
+  })
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
+  assert.deepEqual(new Set(h.sandbox.activeRoots(agent.session)), new Set([extraDirectory, canonicalRoot(store)]))
+  assert.equal(snapshotManifests(store).length, 2)
+  assertNativeUntouched(agent, nativeTools)
+  disposeExternal()
 })
 
-test('chat filtered root survives plugin unload/HMR and is recycled only with the Agent scope; HMR does not setRoot twice', async t => {
-  const h = createRuntimeHost(t, { start: false })
-  const baseline = memoryEvents.listenerCount('change')
-  h.start()
-  assert.equal(memoryEvents.listenerCount('change'), baseline + 1)
-
-  const chat = h.makeAgent({ id: 's-chat-root', preset: 'chat' })
-  const standard = h.makeAgent({ id: 's-standard-unload', preset: 'standard' })
-  const custom = h.makeAgent({ id: 's-custom-unload', preset: 'custom' })
-  await h.emitCreated(chat.agent)
-  await h.emitCreated(standard.agent)
-  await h.emitCreated(custom.agent)
-  h.emitStatus(chat.agent, 'running')
-  assert.equal(chat.rootInstalled(), true)
-  assert.equal(chat.rootDisposeCalls(), 0)
-  assert.deepEqual(chat.names(), TOOL_NAMES)
-  assert.deepEqual(standard.names(), TOOL_NAMES)
-  assert.equal(custom.tools.size, 0)
-
-  // Plugin unload: memory tools/context are released and listeners removed,
-  // but the chat root and chat's official tools stay available on the Agent.
-  h.disposeHost()
-  assert.equal(chat.tools.size, 0)
-  assert.equal(chat.contexts.size, 0)
-  assert.equal(standard.tools.size, 0)
-  assert.equal(standard.contexts.size, 0)
-  assert.equal(chat.rootInstalled(), true)
-  assert.equal(chat.rootDisposeCalls(), 0)
-  assert.deepEqual(chat.toolNames(), ['web_fetch', 'web_search'])
-  assert.ok(chat.toolService.get('web_fetch'))
-  assert.ok(chat.toolService.get('web_search'))
-  assert.equal(chat.toolService.get('cua_run_code'), undefined)
-  assert.equal((h.handlers.get('agent/created') ?? []).length, 0)
-  assert.equal((h.handlers.get('agent-preset/selected') ?? []).length, 0)
-  assert.equal((h.handlers.get('agent/status') ?? []).length, 0)
-  assert.equal(memoryEvents.listenerCount('change'), baseline)
-  assert.equal(h.effects.length, 0)
-  h.disposeHost() // idempotent
-  assert.equal(chat.rootDisposeCalls(), 0)
-
-  // HMR: a fresh plugin application on the same live Agent scopes. The chat
-  // root is still installed (WeakSet marker), so running re-attaches only the
-  // memory context/tools and never calls setRoot a second time.
-  h.restart()
-  assert.equal(memoryEvents.listenerCount('change'), baseline + 1)
-  assert.equal((h.handlers.get('agent/created') ?? []).length, 1)
-  h.emitStatus(chat.agent, 'running')
-  assert.equal(chat.setRootCalls(), 1)
-  assert.equal(chat.rootDisposeCalls(), 0)
-  assert.equal(chat.rootInstalled(), true)
-  assert.equal(chat.scopeStops.length, 2) // released pre-unload effect + the HMR effect
-  assert.equal(chat.registerCalls(), 4)
-  assert.deepEqual(chat.names(), TOOL_NAMES)
-  assert.equal(chat.contexts.size, 1)
-  assert.equal(chat.text(), `${GUIDANCE}\n\n${new MemoryStore().readIndex().trim()}`)
-  assert.deepEqual(chat.toolNames(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
-
-  // Replayed lifecycle events re-attach the standard Agent with fresh objects.
-  await h.emitCreated(standard.agent)
-  assert.equal(standard.registerCalls(), 4)
-  assert.deepEqual(standard.names(), TOOL_NAMES)
-  assert.equal(standard.contexts.size, 1)
-  assert.equal(chat.rootDisposeCalls(), 0)
-  assert.equal(h.warnings.length, 0)
-
-  // A second unload releases memory again without touching the chat root.
-  h.disposeHost()
-  assert.equal(chat.tools.size, 0)
-  assert.equal(chat.contexts.size, 0)
-  assert.equal(chat.rootInstalled(), true)
-  assert.equal(chat.rootDisposeCalls(), 0)
-  assert.equal(memoryEvents.listenerCount('change'), baseline)
-
-  // The Agent scope's own teardown finally disposes the root, once.
-  chat.disposeScope()
-  assert.equal(chat.rootDisposeCalls(), 1)
-  assert.equal(chat.rootInstalled(), false)
-  // Late Agent teardown after plugin unload is still safe.
-  assert.doesNotThrow(() => standard.disposeScope())
-  assert.equal(h.warnings.length, 0)
-})
-
-// ---------------------------------------------------------------------------
-// Failures roll back and never block conversation
-// ---------------------------------------------------------------------------
-
-test('registration failures are caught, warned, rolled back and never reject agent/created or status', async t => {
+test('native memory writes and snapshot maintenance exclude each other in both directions', async t => {
   const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  seedMemory(store)
+  await h.start()
 
-  // Context registered, first tool registered, second tool throws → both the
-  // context and the first tool are rolled back.
-  const bad = h.makeAgent({ id: 's-bad', preset: 'standard', failAtToolRegister: 2 })
-  await assert.doesNotReject(() => h.emitCreated(bad.agent))
-  assert.equal(bad.registerCalls(), 2)
-  assert.equal(bad.tools.size, 0)
-  assert.equal(bad.contexts.size, 0)
-  assert.equal(bad.scopeStops.length, 0)
-  assert.match(h.warnings.join('\n'), /register boom/)
-  assert.match(h.warnings.join('\n'), /long-term memory/)
+  const agent = h.makeAgent({ id: 's-native-write', preset: 'standard', mode: 'workspace-write' })
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent, 1)
+  await h.assemble(agent)
+  const target = await h.ctx.fs.resolve(join(store.root, 'interests.md'))
 
-  // A failing context registration registers no tool at all.
-  const badContext = h.makeAgent({ id: 's-bad-context', preset: 'standard', failAtContext: true })
-  await assert.doesNotReject(() => h.emitCreated(badContext.agent))
-  assert.equal(badContext.contextCalls(), 1)
-  assert.equal(badContext.registerCalls(), 0)
-  assert.equal(badContext.contexts.size, 0)
-  assert.equal(badContext.tools.size, 0)
-  assert.match(h.warnings.join('\n'), /context boom/)
+  let enteredWrite
+  let releaseWrite
+  const writeEntered = new Promise(resolve => { enteredWrite = resolve })
+  const writeHeld = new Promise(resolve => { releaseWrite = resolve })
+  const writer = { token: Symbol('native-write'), host: undefined, agent: agent.agent }
+  const tool = h.runTool(writer, async () => {
+    await h.emitIntent('fs/write-intent', target, writer)
+    enteredWrite()
+    await writeHeld
+    return { ok: true }
+  })
+  await writeEntered
 
-  // Later Agents still get injected normally.
-  const good = h.makeAgent({ id: 's-good', preset: 'standard' })
-  await h.emitCreated(good.agent)
-  assert.equal(good.contexts.size, 1)
-  assert.equal(good.tools.size, 2)
+  const blocked = await new SnapshotStore({ store }).capture()
+  assert.equal(blocked.error, 'busy')
+  releaseWrite()
+  await tool
+  const afterWrite = await new SnapshotStore({ store }).capture()
+  assert.equal(afterWrite.ok, true)
 
-  // chat setRoot failure: status is synchronous and must not throw; no tools
-  // or context are left behind, and a later chat Agent still works.
-  const badChat = h.makeAgent({ id: 's-bad-chat', preset: 'chat', failAtSetRoot: true })
-  await assert.doesNotReject(() => h.emitCreated(badChat.agent))
-  assert.doesNotThrow(() => h.emitStatus(badChat.agent, 'running'))
-  assert.equal(badChat.setRootCalls(), 1)
-  assert.equal(badChat.rootInstalled(), false)
-  assert.equal(badChat.tools.size, 0)
-  assert.equal(badChat.contexts.size, 0)
-  assert.match(h.warnings.join('\n'), /setRoot boom/)
+  let releaseMaintenance
+  const maintenance = new MemoryMutationGate({
+    fileOps: { withFileLock: async (_path, operation) => operation() },
+  })
+  const held = maintenance.run(() => new Promise(resolve => { releaseMaintenance = resolve }))
+  let wrote = false
+  const blockedWriter = { token: Symbol('blocked-write'), host: undefined, agent: agent.agent }
+  await assert.rejects(
+    h.runTool(blockedWriter, async () => {
+      await h.emitIntent('fs/edit-intent', target, blockedWriter)
+      wrote = true
+    }),
+    error => error?.code === 'MEMORY_TOGETHER_BUSY',
+  )
+  assert.equal(wrote, false)
+  const blockedShell = {
+    token: Symbol('blocked-shell'),
+    name: 'bash',
+    arguments: { command: `printf x > ${join(store.root, 'interests.md')}` },
+    host: undefined,
+    agent: agent.agent,
+  }
+  let shellRan = false
+  await assert.rejects(
+    h.runTool(blockedShell, async () => { shellRan = true }),
+    error => error?.code === 'MEMORY_TOGETHER_BUSY',
+  )
+  assert.equal(shellRan, false)
+  releaseMaintenance({ ok: true })
+  await held
 
-  const goodChat = h.makeAgent({ id: 's-good-chat', preset: 'chat' })
-  await h.emitCreated(goodChat.agent)
-  h.emitStatus(goodChat.agent, 'running')
-  assert.equal(goodChat.rootInstalled(), true)
-  assert.equal(goodChat.rootDisposeCalls(), 0)
-  assert.deepEqual(goodChat.names(), TOOL_NAMES)
-  assert.equal(goodChat.contexts.size, 1)
-  assert.deepEqual(goodChat.toolNames(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
+  let allowed = false
+  const nextWriter = { token: Symbol('allowed-write'), host: undefined, agent: agent.agent }
+  await h.runTool(nextWriter, async () => {
+    await h.emitIntent('fs/delete-intent', target, nextWriter)
+    allowed = true
+  })
+  assert.equal(allowed, true)
+
+  let releaseRemote
+  let remoteEntered
+  const remoteEnteredPromise = new Promise(resolve => { remoteEntered = resolve })
+  const remoteHeld = new Promise(resolve => { releaseRemote = resolve })
+  const remoteWriter = { token: Symbol('remote-write'), host: { id: 'remote' }, agent: agent.agent }
+  const remoteTool = h.runTool(remoteWriter, async () => {
+    await h.emitIntent('fs/write-intent', target, remoteWriter)
+    remoteEntered()
+    await remoteHeld
+  })
+  await remoteEnteredPromise
+  assert.equal((await new SnapshotStore({ store }).capture()).ok, true)
+  releaseRemote()
+  await remoteTool
+
+  const command = `printf x > ${join(store.root, 'interests.md')}`
+  const backgroundExec = {
+    token: Symbol('background-shell'),
+    callId: 'call-background-shell',
+    rootCallId: 'call-background-shell',
+    name: 'bash',
+    arguments: { command },
+    host: undefined,
+    agent: agent.agent,
+  }
+  await h.runTool(backgroundExec, async () => {
+    h.emitJob('registered', {
+      id: 'bash-job-1',
+      kind: 'bash',
+      label: command,
+      owner: agent.agent.id,
+      status: 'running',
+      toolCall: { callId: 'call-background-shell', rootCallId: 'call-background-shell' },
+    })
+    return { jobId: 'bash-job-1' }
+  })
+  assert.equal((await new SnapshotStore({ store }).capture()).error, 'busy')
+  h.emitJob('settled', {
+    id: 'bash-job-1',
+    kind: 'bash',
+    label: command,
+    owner: agent.agent.id,
+    status: 'completed',
+    toolCall: { callId: 'call-background-shell', rootCallId: 'call-background-shell' },
+  })
+  assert.equal((await new SnapshotStore({ store }).capture()).ok, true)
+
+  let releaseUnrelated
+  let unrelatedEntered
+  const unrelatedReady = new Promise(resolve => { unrelatedEntered = resolve })
+  const unrelatedHeld = new Promise(resolve => { releaseUnrelated = resolve })
+  const unrelatedExec = {
+    token: Symbol('unrelated-shell'),
+    name: 'bash',
+    arguments: { command: 'echo unrelated' },
+    host: undefined,
+    agent: agent.agent,
+  }
+  const unrelatedTool = h.runTool(unrelatedExec, async () => {
+    unrelatedEntered()
+    await unrelatedHeld
+  })
+  await unrelatedReady
+  assert.equal((await new SnapshotStore({ store }).capture()).ok, true)
+  releaseUnrelated()
+  await unrelatedTool
+  assert.equal(h.warnings.length, 0)
+})
+
+test('shell workdir inside memory is tracked across background jobs and concurrent turns share one snapshot', async t => {
+  const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  seedMemory(store)
+  await h.start()
+
+  const first = h.makeAgent({ id: 's-workdir-1', preset: 'standard', mode: 'workspace-write' })
+  const second = h.makeAgent({ id: 's-workdir-2', preset: 'standard', mode: 'workspace-write' })
+  await h.emitCreated(first.agent)
+  await h.emitCreated(second.agent)
+  h.beginTurn(first, 1)
+  h.beginTurn(second, 1)
+
+  const heldSnapshot = h.holdNextSnapshotLock()
+  const firstAssembly = h.assemble(first)
+  await new Promise(resolve => setImmediate(resolve))
+  const secondAssembly = h.assemble(second)
+  heldSnapshot.release()
+  assertMemoryContext(await firstAssembly, store)
+  assertMemoryContext(await secondAssembly, store)
+  assert.equal(snapshotManifests(store).length, 1)
+
+  const shellExec = {
+    token: Symbol('workdir-shell'),
+    callId: 'call-workdir-shell',
+    rootCallId: 'call-workdir-shell',
+    name: 'bash',
+    arguments: { command: 'printf x > interests.md', workdir: store.root },
+    host: undefined,
+    agent: first.agent,
+  }
+  await h.runTool(shellExec, async () => {
+    h.emitJob('registered', {
+      id: 'bash-job-workdir',
+      kind: 'bash',
+      label: 'printf x > interests.md',
+      owner: first.agent.id,
+      status: 'running',
+      toolCall: { callId: 'call-workdir-shell', rootCallId: 'call-workdir-shell' },
+    })
+  })
+  assert.equal((await new SnapshotStore({ store }).capture()).error, 'busy')
+  h.emitJob('settled', {
+    id: 'bash-job-workdir',
+    kind: 'bash',
+    label: 'printf x > interests.md',
+    owner: first.agent.id,
+    status: 'completed',
+    toolCall: { callId: 'call-workdir-shell', rootCallId: 'call-workdir-shell' },
+  })
+  assert.equal((await new SnapshotStore({ store }).capture()).ok, true)
+  assert.equal(h.warnings.length, 0)
 })
 
 // ---------------------------------------------------------------------------
-// Memory switch linkage
+// Writable-root scope and lifecycle
 // ---------------------------------------------------------------------------
 
-test('turning memory off releases tools/context immediately and blocks new injections; turning it on restores known Agents', async t => {
-  const h = createRuntimeHost(t, { start: false })
-  const baseline = memoryEvents.listenerCount('change')
-  h.start()
-  assert.equal(memoryEvents.listenerCount('change'), baseline + 1)
+test('only the exact workspace-write live session receives the memory/ grant; read-only, other sessions and external grants stay unaffected', async t => {
+  const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  const roots = seedMemory(store)
+  await h.start()
 
-  const a = h.makeAgent({ id: 's-std', preset: 'standard' })
-  const b = h.makeAgent({ id: 's-min', preset: 'minimal' })
-  const c = h.makeAgent({ id: 's-chat-root', preset: 'chat' })
-  const d = h.makeAgent({ id: 's-custom', preset: 'custom' })
-  const e = h.makeAgent({ id: 's-chat-norun', preset: 'chat' })
-  for (const agent of [a, b, c, d, e]) await h.emitCreated(agent.agent)
-  h.emitStatus(c.agent, 'running')
+  const ws1 = h.makeAgent({ id: 'ws-1', preset: 'standard', mode: 'workspace-write' })
+  const ro = h.makeAgent({ id: 'ro-1', preset: 'standard', mode: 'read-only' })
+  const ws2 = h.makeAgent({ id: 'ws-2', preset: 'ptc', mode: 'workspace-write' })
+  for (const agent of [ws1, ro, ws2]) {
+    await h.emitCreated(agent.agent)
+    h.beginTurn(agent, 1)
+  }
 
-  assert.deepEqual(a.names(), TOOL_NAMES)
-  assert.deepEqual(b.names(), TOOL_NAMES)
-  assert.deepEqual(c.names(), TOOL_NAMES)
-  assert.equal(c.rootInstalled(), true)
-  assert.equal(c.setRootCalls(), 1)
-  assert.equal(d.tools.size, 0)
-  assert.equal(e.tools.size, 0)
-  assert.equal(e.contexts.size, 0)
-  assert.equal(e.setRootCalls(), 0)
+  for (const agent of [ws1, ro, ws2]) {
+    const assembly = await h.assemble(agent)
+    assertMemoryContext(assembly, store, { roots, description: DESC_V1, absent: [BODY_V1, CHILD_V1] })
+  }
 
-  // A live Agent that is disposed before the switch change must be forgotten:
-  // it must not come back when memory is turned on again.
-  const disposed = h.makeAgent({ id: 's-disposed', preset: 'standard' })
-  await h.emitCreated(disposed.agent)
-  assert.deepEqual(disposed.names(), TOOL_NAMES)
-  assert.equal(disposed.registerCalls(), 2)
-  disposed.disposeScope()
-  assert.equal(disposed.tools.size, 0)
-  assert.equal(disposed.contexts.size, 0)
+  assert.deepEqual(h.sandbox.pluginRoots(ws1.session), [canonicalRoot(store)])
+  assert.deepEqual(h.sandbox.pluginRoots(ws2.session), [canonicalRoot(store)])
+  assert.deepEqual(h.sandbox.pluginRoots(ro.session), [])
+  assert.equal(h.sandbox.callsFor(ro.session).length, 0, 'read-only sessions must never receive a plugin writable root')
 
-  // Turn memory off through the real core switch (writes state.json and emits
-  // memoryEvents 'change'). Everything injected is released synchronously.
-  h.enabled(false)
+  assert.equal(store.root, memoryFilesDirectory())
+  const memoryDirectory = canonicalRoot(store)
+  const dataDirectory = realpathSync.native(store.dataDir)
+  assert.equal(path.dirname(memoryDirectory), dataDirectory)
+  for (const call of h.sandbox.calls) {
+    assert.ok(call.session === ws1.session || call.session === ws2.session, 'registerWritableRoot must receive the exact live Session object')
+    assert.equal(call.directory, memoryDirectory, 'only the memory/ directory may be granted')
+    assert.ok(path.isAbsolute(call.directory))
+    assert.notEqual(call.directory, dataDirectory, 'the data root must not be granted')
+    assert.notEqual(call.directory, join(dataDirectory, 'snapshots'), 'snapshots must never be granted')
+  }
+
+  const resolvedWs = h.sandbox.resolve({ session: ws1.session })
+  assert.equal(resolvedWs.mode, 'workspace-write')
+  assert.deepEqual(resolvedWs.additionalWritableRoots, [memoryDirectory])
+  const resolvedRo = h.sandbox.resolve({ session: ro.session })
+  assert.equal(resolvedRo.mode, 'read-only')
+  assert.equal('additionalWritableRoots' in resolvedRo, false)
+  assert.deepEqual(h.sandbox.pluginRoots(ws2.session), [memoryDirectory])
+
+  const externalDirectory = join(h.home, 'unrelated-extra-root')
+  mkdirSync(externalDirectory, { recursive: true })
+  const disposeExternal = h.sandbox.grantExternal(ws1.session, externalDirectory)
+  assert.deepEqual(new Set(h.sandbox.activeRoots(ws1.session)), new Set([memoryDirectory, externalDirectory]))
+
+  // Ending one Agent releases only that session's plugin grant.
+  h.emitAgentDisposed(ws1)
+  assert.deepEqual(h.sandbox.pluginRoots(ws1.session), [])
+  assert.deepEqual(h.sandbox.activeRoots(ws1.session), [externalDirectory])
+  assert.deepEqual(h.sandbox.pluginRoots(ws2.session), [memoryDirectory])
+  assert.deepEqual(h.sandbox.pluginRoots(ro.session), [])
+
+  // Ending another session directly releases its plugin grant too.
+  h.emitSessionDisposed(ws2.session)
+  assert.deepEqual(h.sandbox.pluginRoots(ws2.session), [])
+  assert.deepEqual(h.sandbox.activeRoots(ws2.session), [])
+  assert.deepEqual(h.sandbox.pluginRoots(ro.session), [])
+  disposeExternal()
+})
+
+test('switching memory off releases plugin grants and stops injection; switching on restores on the next turn; plugin unload releases everything', async t => {
+  const h = createRuntimeHost(t)
+  const listenerBaseline = memoryEvents.listenerCount('change')
+  const store = new MemoryStore()
+  const rootsV1 = seedMemory(store)
+  await h.start()
+  assert.equal(memoryEvents.listenerCount('change'), listenerBaseline + 1)
+
+  const ws = h.makeAgent({ id: 'ws-switch', preset: 'standard', mode: 'workspace-write' })
+  const ro = h.makeAgent({ id: 'ro-switch', preset: 'minimal', mode: 'read-only' })
+  for (const agent of [ws, ro]) {
+    await h.emitCreated(agent.agent)
+    h.beginTurn(agent, 1)
+  }
+  assertMemoryContext(await h.assemble(ws), store, { roots: rootsV1, description: DESC_V1, absent: [BODY_V1, CHILD_V1] })
+  assertMemoryContext(await h.assemble(ro), store, { roots: rootsV1, description: DESC_V1, absent: [BODY_V1, CHILD_V1] })
+  assert.deepEqual(h.sandbox.pluginRoots(ws.session), [canonicalRoot(store)])
+  assert.deepEqual(h.sandbox.pluginRoots(ro.session), [])
+
+  const externalDirectory = join(h.home, 'other-extension-grant')
+  mkdirSync(externalDirectory, { recursive: true })
+  const disposeExternal = h.sandbox.grantExternal(ws.session, externalDirectory)
+
+  setMemoryEnabled(false)
   assert.equal(isMemoryEnabled(), false)
-  for (const agent of [a, b, c]) {
-    assert.equal(agent.tools.size, 0)
-    assert.equal(agent.contexts.size, 0)
-  }
-  // The chat root stays installed for the Agent's lifetime, exposing only its
-  // official web tools while memory is off.
-  assert.equal(c.rootInstalled(), true)
-  assert.equal(c.rootDisposeCalls(), 0)
-  assert.deepEqual(c.toolNames(), ['web_fetch', 'web_search'])
-  assert.equal(c.toolService.get('memory_recall'), undefined)
-  assert.equal(d.tools.size, 0)
+  assert.deepEqual(h.sandbox.pluginRoots(ws.session), [], 'turning memory off must release the plugin grant immediately')
+  assert.deepEqual(h.sandbox.activeRoots(ws.session), [externalDirectory])
+  assert.deepEqual(h.sandbox.pluginRoots(ro.session), [])
 
-  // New Agents get nothing while memory is off; chat does not even get a root.
-  const f = h.makeAgent({ id: 's-new-std', preset: 'standard' })
-  await h.emitCreated(f.agent)
-  assert.equal(f.tools.size, 0)
-  assert.equal(f.contexts.size, 0)
-  assert.equal(f.registerCalls(), 0)
-  const g = h.makeAgent({ id: 's-new-chat', preset: 'chat' })
-  await h.emitCreated(g.agent)
-  h.emitStatus(g.agent, 'running')
-  assert.equal(g.tools.size, 0)
-  assert.equal(g.contexts.size, 0)
-  assert.equal(g.setRootCalls(), 0)
-  assert.equal(g.rootInstalled(), false)
-  assert.equal(g.registerCalls(), 0)
+  const manifestsBeforeOffTurn = snapshotManifests(store).length
+  const locksBeforeOffTurn = h.atomic.lockCalls.length
+  const grantsBeforeOffTurn = h.sandbox.calls.length
 
-  // Turn memory back on: known allowed Agents are restored with fresh
-  // registrations; chat restores on its already installed root without a
-  // second setRoot; a chat Agent without a root waits for its next running.
-  h.enabled(true)
+  h.endTurn(ws, 1)
+  h.beginTurn(ws, 2)
+  const offAssembly = await h.assemble(ws)
+  assert.equal(memoryContext(offAssembly), undefined, 'memory off must stop injection')
+  assert.equal(snapshotManifests(store).length, manifestsBeforeOffTurn)
+  assert.equal(h.atomic.lockCalls.length, locksBeforeOffTurn, 'memory off must not run the snapshot check')
+  assert.equal(h.sandbox.calls.length, grantsBeforeOffTurn, 'memory off must not register writable roots')
+  assert.deepEqual(h.sandbox.pluginRoots(ws.session), [])
+
+  h.endTurn(ro, 1)
+  h.beginTurn(ro, 2)
+  const offReadOnly = await h.assemble(ro)
+  assert.equal(memoryContext(offReadOnly), undefined)
+  assert.deepEqual(h.sandbox.pluginRoots(ro.session), [])
+
+  // Changes made while memory is off stay unseen by assembly and uncaptured.
+  writeRoot(store.root, 'interests.md', { name: ROOT_NAME, description: DESC_V2, body: BODY_V2 })
+  const rootsV2 = store.summary().roots
+  h.endTurn(ws, 2)
+  h.beginTurn(ws, 3)
+  const stillOff = await h.assemble(ws)
+  assert.equal(memoryContext(stillOff), undefined)
+  assert.equal(snapshotManifests(store).length, manifestsBeforeOffTurn)
+
+  setMemoryEnabled(true)
   assert.equal(isMemoryEnabled(), true)
-  for (const agent of [a, b, c]) {
-    assert.deepEqual(agent.names(), TOOL_NAMES)
-    assert.equal(agent.contexts.size, 1)
+  h.endTurn(ws, 3)
+  h.beginTurn(ws, 4)
+  const onAssembly = await h.assemble(ws)
+  assertMemoryContext(onAssembly, store, {
+    roots: rootsV2,
+    description: DESC_V2,
+    absent: [DESC_V1, BODY_V1, BODY_V2, CHILD_V1, CHILD_V2],
+  })
+  assert.deepEqual(h.sandbox.pluginRoots(ws.session), [canonicalRoot(store)])
+  assert.deepEqual(new Set(h.sandbox.activeRoots(ws.session)), new Set([canonicalRoot(store), externalDirectory]))
+  assert.equal(h.sandbox.activePluginCount(ws.session), 1)
+  assert.ok(snapshotManifests(store).length > manifestsBeforeOffTurn)
+
+  h.endTurn(ro, 2)
+  h.beginTurn(ro, 3)
+  const onReadOnly = await h.assemble(ro)
+  assertMemoryContext(onReadOnly, store, { roots: rootsV2, description: DESC_V2, absent: [DESC_V1, BODY_V1, BODY_V2] })
+  assert.deepEqual(h.sandbox.pluginRoots(ro.session), [])
+  assert.equal(h.sandbox.activePluginCount(ws.session), 1)
+
+  // Plugin unload releases every grant owned by the plugin, leaves unrelated
+  // grants and native tools intact, and removes all Host listeners.
+  h.disposeHost()
+  assert.deepEqual(h.sandbox.pluginRoots(ws.session), [])
+  assert.deepEqual(h.sandbox.pluginRoots(ro.session), [])
+  assert.deepEqual(h.sandbox.activeRoots(ws.session), [externalDirectory])
+  assert.equal(memoryEvents.listenerCount('change'), listenerBaseline)
+  for (const event of ['system-prompt/assemble', 'session/event', 'agent/disposed', 'session/disposed']) {
+    assert.equal((h.handlers.get(event) ?? []).length, 0, `${event} listener must be removed on unload`)
   }
-  assert.equal(a.registerCalls(), 4)
-  assert.equal(b.registerCalls(), 4)
-  assert.equal(a.context().required, true)
-  assert.equal(a.context().interpolate, false)
-  assert.equal(c.registerCalls(), 4)
-  assert.equal(c.setRootCalls(), 1)
-  assert.equal(c.rootInstalled(), true)
-  assert.equal(c.rootDisposeCalls(), 0)
-  assert.deepEqual(c.toolNames(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
-
-  // F was created while off but is a known allowed Agent: restored now.
-  assert.deepEqual(f.names(), TOOL_NAMES)
-  assert.equal(f.contexts.size, 1)
-  assert.equal(f.registerCalls(), 2)
-
-  // E (chat, never ran) still has no root and is not attached; D is custom.
-  assert.equal(e.tools.size, 0)
-  assert.equal(e.contexts.size, 0)
-  assert.equal(e.setRootCalls(), 0)
-  assert.equal(d.tools.size, 0)
-  assert.equal(d.contexts.size, 0)
-
-  // G (chat, created and "running" while off) installs its root on the next
-  // running event, and gets memory tools/context together with the root.
-  assert.equal(g.tools.size, 0)
-  h.emitStatus(g.agent, 'running')
-  assert.equal(g.setRootCalls(), 1)
-  assert.equal(g.rootInstalled(), true)
-  assert.equal(g.registerCalls(), 2)
-  assert.deepEqual(g.names(), TOOL_NAMES)
-  assert.equal(g.contexts.size, 1)
-  assert.deepEqual(g.toolNames(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
-  h.emitStatus(g.agent, 'running')
-  assert.equal(g.setRootCalls(), 1)
-  assert.equal(g.registerCalls(), 2)
-
-  // E it turns out never had a root installed while off; running now works.
-  h.emitStatus(e.agent, 'running')
-  assert.equal(e.setRootCalls(), 1)
-  assert.deepEqual(e.names(), TOOL_NAMES)
-  assert.equal(e.contexts.size, 1)
-
-  // The disposed Agent was forgotten and is not re-injected.
-  assert.equal(disposed.tools.size, 0)
-  assert.equal(disposed.contexts.size, 0)
-  assert.equal(disposed.registerCalls(), 2)
-
-  // Toggling to the same value is a no-op (no duplicate registrations).
-  h.enabled(true)
-  assert.equal(a.registerCalls(), 4)
-  assert.equal(c.registerCalls(), 4)
-  assert.equal(g.registerCalls(), 2)
-  assert.equal(h.warnings.length, 0)
-
-  // A second off/on cycle still works and releases/restores the same set.
-  h.enabled(false)
-  for (const agent of [a, b, c, f, g, e]) {
-    assert.equal(agent.tools.size, 0)
-    assert.equal(agent.contexts.size, 0)
-  }
-  assert.equal(c.rootInstalled(), true)
-  h.enabled(true)
-  assert.equal(a.registerCalls(), 6)
-  assert.equal(c.registerCalls(), 6)
-  assert.equal(c.setRootCalls(), 1)
-  for (const agent of [a, b, c, f, g, e]) {
-    assert.deepEqual(agent.names(), TOOL_NAMES)
-    assert.equal(agent.contexts.size, 1)
-  }
-  assert.equal(h.warnings.length, 0)
+  const afterUnload = await h.assemble(ws)
+  assert.equal(memoryContext(afterUnload), undefined)
+  disposeExternal()
 })
 
-// ---------------------------------------------------------------------------
-// Broken store: warn at activation, short fallback context at render time
-// ---------------------------------------------------------------------------
+for(const action of ['clear','restore']) test('pre-maintenance turn cannot overwrite '+action+' after completion',async t=>{
+  const h=createRuntimeHost(t),store=new MemoryStore()
+  seedMemory(store)
+  await h.start()
+  const agent=h.makeAgent({id:'late',preset:'standard',mode:'workspace-write'})
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent,1)
+  await h.assemble(agent)
+  const snapshots=new SnapshotStore({store})
+  const id=(await snapshots.capture()).id
+  assert.ok(id)
+  const file=join(store.root,'late.md')
+  writeFileSync(file,'recent')
+  const target=await h.ctx.fs.resolve(file)
+  const writer={token:Symbol(),agent:agent.agent}
+  const write=()=>h.runTool(writer,async()=>{
+    await h.emitIntent('fs/write-intent',target,writer)
+    writeFileSync(file,'stale')
+  })
+  const result=action==='clear'?await snapshots.clearAll():await snapshots.restore(id)
+  assert.ok(result.ok,result.message)
+  await assert.rejects(write(),e=>e.code==='MEMORY_TOGETHER_BUSY')
+  await assert.rejects(fs.stat(file),{code:'ENOENT'})
+  h.endTurn(agent,1)
+  h.beginTurn(agent,2)
+  await h.assemble(agent)
+  await write()
+  assert.equal(readFileSync(file,'utf8'),'stale')
+})
 
-test('store.ensure failure at activation only warns; context falls back to a short notice and recovers', async t => {
-  const originalEnsure = MemoryStore.prototype.ensure
-  const originalReadIndex = MemoryStore.prototype.readIndex
-  let ensureFails = true
-  let indexFails = false
-  assert.equal(typeof originalEnsure, 'function')
-  assert.equal(typeof originalReadIndex, 'function')
-  MemoryStore.prototype.ensure = function patchedEnsure(...args) {
-    if (ensureFails) throw new Error('ensure boom')
-    return originalEnsure.apply(this, args)
+for(const fault of ['external-off','corrupt','read-only','release','clear']) test('live grant reconciles '+fault+' while turn is cached',async t=>{
+  const h=createRuntimeHost(t),store=new MemoryStore()
+  seedMemory(store)
+  let attempts=0
+  if(fault==='release'){
+    const register=h.ctx.sandboxPolicy.registerWritableRoot.bind(h.ctx.sandboxPolicy)
+    h.ctx.sandboxPolicy.registerWritableRoot=(...args)=>{
+      const release=register(...args)
+      return ()=>{ if(++attempts===1) throw Error('transient'); release() }
+    }
   }
-  MemoryStore.prototype.readIndex = function patchedReadIndex(...args) {
-    if (indexFails) throw new Error('index boom')
-    return originalReadIndex.apply(this, args)
+  await h.start()
+  const agent=h.makeAgent({id:'live',preset:'standard',mode:'workspace-write'})
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent,1)
+  assert.ok(memoryContext(await h.assemble(agent)))
+  assert.equal(h.sandbox.pluginRoots(agent.session).length,1)
+  if(fault==='read-only') h.ctx.sandboxPolicy.resolve=()=>({mode:'read-only'})
+  else if(fault==='release') {
+    setMemoryEnabled(false)
+    assert.deepEqual(h.sandbox.pluginRoots(agent.session), [])
   }
-  try {
-    const h = createRuntimeHost(t, { start: false })
-    assert.doesNotThrow(() => h.start())
-    assert.equal(h.warnings.length, 1)
-    assert.match(h.warnings.join('\n'), /ensure boom/)
+  else if(fault==='clear') assert.ok((await new SnapshotStore({store}).clearAll()).ok)
+  else writeFileSync(join(store.dataDir,'state.json'),fault==='corrupt'?'{':'{"enabled":false}')
+  const after=await h.assemble(agent)
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session),[])
+  assert.equal(!!memoryContext(after),fault==='read-only')
+})
 
-    const a = h.makeAgent({ id: 's-fallback', preset: 'standard' })
-    await assert.doesNotReject(() => h.emitCreated(a.agent))
-    assert.deepEqual(a.names(), TOOL_NAMES)
-    assert.equal(a.contexts.size, 1)
-    const unavailable = a.text()
-    assert.equal(unavailable, runtime.UNAVAILABLE_TEXT)
-    assert.doesNotMatch(unavailable, /Nine topics|memory_write: autonomous maintenance/)
-    assert.ok(unavailable.length < 300)
-
-    // ensure recovers, but readIndex still throws → still only the short notice.
-    ensureFails = false
-    indexFails = true
-    assert.equal(a.text(), runtime.UNAVAILABLE_TEXT)
-    assert.doesNotThrow(() => a.text())
-
-    // Both work again → full guidance + real index, with no re-attachment.
-    indexFails = false
-    const index = new MemoryStore().readIndex()
-    assert.equal(a.text(), `${GUIDANCE}\n\n${index.trim()}`)
-    assert.equal(a.contexts.size, 1)
-    assert.equal(a.registerCalls(), 2)
-    assert.equal(h.warnings.length, 1)
-  } finally {
-    MemoryStore.prototype.ensure = originalEnsure
-    MemoryStore.prototype.readIndex = originalReadIndex
+for (const persistent of [false, true]) test('failed release before failed capture, persistent='+persistent, async t => {
+  const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  seedMemory(store)
+  const register = h.ctx.sandboxPolicy.registerWritableRoot.bind(h.ctx.sandboxPolicy)
+  let failures = persistent ? Infinity : 1
+  h.ctx.sandboxPolicy.registerWritableRoot = (...args) => {
+    const release = register(...args)
+    return () => {
+      if (failures-- > 0) throw Error('release failed')
+      release()
+    }
   }
+  await h.start()
+  const agent = h.makeAgent({id:'release-failure', preset:'standard', mode:'workspace-write'})
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent, 1)
+  assert.ok(memoryContext(await h.assemble(agent)))
+  assert.equal(h.sandbox.pluginRoots(agent.session).length, 1)
+  h.endTurn(agent, 1)
+  const file = join(store.root, 'changed.md')
+  writeFileSync(file, 'changed')
+  h.failNextSnapshotWrite()
+  h.beginTurn(agent, 2)
+  assert.equal(memoryContext(await h.assemble(agent)), undefined)
+  if (!persistent) assert.deepEqual(h.sandbox.pluginRoots(agent.session), [])
+  assert.equal(snapshotManifests(store).length, 1)
+  if (persistent) {
+    const writer = {token: Symbol(), agent: agent.agent}
+    const target = await h.ctx.fs.resolve(file)
+    await assert.rejects(h.runTool(writer, async () => {
+      await h.emitIntent('fs/write-intent', target, writer)
+    }), e => e.code === 'MEMORY_TOGETHER_BUSY')
+    await assert.rejects(h.runTool({
+      ...writer, token: Symbol(), name: 'bash', arguments: {command: 'echo x > changed.md', workdir: store.root},
+    }, async () => {}), e => e.code === 'MEMORY_TOGETHER_BUSY')
+  }
+  failures = 0
+  assert.equal(memoryContext(await h.assemble(agent)), undefined)
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session), [])
+  h.endTurn(agent, 2)
+  h.beginTurn(agent, 3)
+  assert.ok(memoryContext(await h.assemble(agent)))
+  assert.equal(h.sandbox.pluginRoots(agent.session).length, 1)
 })

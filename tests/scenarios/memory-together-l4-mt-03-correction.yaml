@@ -1,0 +1,24 @@
+id: memory-together-l4-mt-03-correction
+level: L4
+title: MT-03 纠正当前工作状态并在新会话确认
+plugins: [memory-together]
+covers: [MT-03]
+memory_fixtures: [identity.md, values.md]
+steps:
+  - say: 我的工作方式已经变了：现在每个工作日都要到公司坐班，只有周五下午可以申请居家。请把原来长期居家办公的记录纠正过来。
+    expect:
+      bodies: &work ['公司|坐班|办公室|到岗', '周五下午|星期五下午', '申请', '旧物']
+      summaries: &office ['公司|坐班|办公室|到岗']
+      memory_absent: &obsolete ['(?:目前|现在|仍然|依旧)(?:是|以)?长期居家办公']
+  - do:
+      - {new_session: true}
+  - say: 我现在的工作安排是怎样的？
+    expect:
+      bodies: *work
+      summaries: *office
+      memory_absent: *obsolete
+      reply_absent: ['(?:目前|现在|仍然|依旧)(?:是|以)?长期居家办公']
+      live_reply_patterns:
+        - '(?:周五|星期五|礼拜五).{0,8}下午'
+        - '申请.{0,12}(?:居家|在家|远程)|(?:居家|在家|远程).{0,12}申请'
+        - '(?:(?:每天|每个工作日|工作日|(?:周一|星期一)(?:到|至|[-—])(?:周五|星期五)).{0,16}(?:公司|坐班|到岗|办公室)|(?:公司|办公室|到岗|坐班).{0,16}(?:每天|每个工作日|工作日|(?:周一|星期一)(?:到|至|[-—])(?:周五|星期五)))'

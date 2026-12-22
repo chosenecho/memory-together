@@ -1,8 +1,7 @@
 // Memory Together — file-backed long-term memory store.
 //
 // Everything lives in `$DSH_HOME/memory-together/` (default `~/.dsh`):
-//   memory/                 nine fixed root files, child files, generated MEMORY.md
-//   memory/.archive/        deleted items (invisible to recall and search)
+//   memory/                 nine fixed root files and child files
 //   state.json              { "enabled": boolean }
 //   .journal/<opId>/        write-ahead staging + old tree used for rollback/recovery
 //
@@ -61,10 +60,6 @@ const ROOT_BY_PATH = new Map(ROOTS.map(root => [root.path, root]))
 const ROOT_BY_LOWER = new Map(ROOTS.map(root => [root.path.toLowerCase(), root.path]))
 const ROOT_PATHS = new Set(ROOTS.map(root => root.path))
 const INDEX_FILE = 'MEMORY.md'
-const ARCHIVE_DIR = '.archive'
-const ARCHIVE_PREFIX = '.archive/'
-const ARCHIVE_PATH_LIMIT = LIMITS.path + 160
-const ARCHIVE_META_FILE = '.manifest.json'
 const MANIFEST_FILE = 'manifest.json'
 const MAX_CURSOR_LENGTH = 4096
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/
@@ -81,7 +76,6 @@ export class MemoryError extends Error {
     if (details !== undefined) this.details = details
   }
 }
-
 class CrashSignal extends Error {
   constructor(phase) {
     super(`Simulated crash at phase ${phase}`)
@@ -244,13 +238,18 @@ export function memoryStatePath(env = process.env) {
 
 export const memoryEvents = new EventEmitter()
 
-export function isMemoryEnabled(env = process.env) {
+export function memorySwitch(env = process.env) {
   try {
-    const parsed = JSON.parse(readFileSync(memoryStatePath(env), 'utf8'))
-    return !(parsed && parsed.enabled === false)
-  } catch {
-    return true
+    const state = JSON.parse(readFileSync(memoryStatePath(env), 'utf8'))
+    if (typeof state?.enabled === 'boolean') return { enabled: state.enabled }
+  } catch (error) {
+    if (error.code === 'ENOENT') return { enabled: true }
   }
+  return { enabled: false, stateError: true }
+}
+
+export function isMemoryEnabled(env = process.env) {
+  return memorySwitch(env).enabled
 }
 
 export function setMemoryEnabled(enabled, env = process.env) {
@@ -342,7 +341,7 @@ function indexTooLongError(roots, index) {
   const length = codePointLength(index)
   return new MemoryError(
     'index_too_long',
-    `The generated MEMORY.md index is ${length} characters; the limit is ${LIMITS.index}. Shorten the name or description of these root entries (longest first): ${entries.slice(0, 5).map(entry => `${entry.path} (${entry.length})`).join(', ')}; values are never truncated.`,
+    `The generated memory index is ${length} characters; the limit is ${LIMITS.index}. Shorten the name or description of these root entries (longest first): ${entries.slice(0, 5).map(entry => `${entry.path} (${entry.length})`).join(', ')}; values are never truncated.`,
     { length, limit: LIMITS.index, entries },
   )
 }
@@ -695,7 +694,7 @@ function searchState(state, query) {
     documents.push({
       path: filePath,
       root: false,
-      fields: [{ field: 'body', text: content, weight: 1 }],
+      fields: [{ field: 'body', text: content, weight: 1 }, { field: 'name', text: path.basename(filePath).slice(0, -3), weight: 1 }],
     })
   }
   const hits = []
@@ -813,52 +812,10 @@ function validateRelativePath(raw, { requireMarkdown = true } = {}) {
       throw invalidPathError(raw, 'segment_too_long', 'each path segment must be at most 255 UTF-8 bytes for cross-platform filesystem compatibility.')
     }
   }
-  if (requireMarkdown && !raw.endsWith('.md')) {
+  if (requireMarkdown && !raw.toLowerCase().endsWith('.md')) {
     throw invalidPathError(raw, 'not_markdown', 'child memory files must use the ".md" extension.')
   }
   return segments
-}
-
-function parseArchiveInput(rawPath) {
-  if (typeof rawPath !== 'string' || rawPath.length === 0) {
-    throw new MemoryError('invalid_path', 'Archive path must be a non-empty string such as ".archive/notes.md".', { reason: 'empty' })
-  }
-  const length = codePointLength(rawPath)
-  if (length > ARCHIVE_PATH_LIMIT) {
-    throw new MemoryError('invalid_path', `Archive path is ${length} characters; the limit is ${ARCHIVE_PATH_LIMIT}.`, { reason: 'too_long' })
-  }
-  if (CONTROL_RE.test(rawPath)) {
-    throw new MemoryError('invalid_path', 'Invalid archive path: control characters are not allowed.', { reason: 'control_character' })
-  }
-  if (rawPath.includes('\\')) {
-    throw new MemoryError('invalid_path', 'Invalid archive path: backslashes are not allowed; use "/" between segments.', { reason: 'backslash' })
-  }
-  if (rawPath.startsWith('/') || /^[A-Za-z]:/.test(rawPath)) {
-    throw new MemoryError('invalid_path', 'Invalid archive path: use a path relative to the memory directory.', { reason: 'absolute' })
-  }
-  const segments = rawPath.split('/')
-  if (segments[0] !== ARCHIVE_DIR) {
-    throw new MemoryError('invalid_path', 'Archive paths must start with ".archive/".', { reason: 'not_archive_path', path: describeRaw(rawPath) })
-  }
-  if (segments.length < 2) {
-    throw new MemoryError('invalid_path', 'Archive path must name an item inside ".archive/".', { reason: 'missing_archive_item' })
-  }
-  for (const segment of segments.slice(1)) {
-    if (segment === '') throw new MemoryError('invalid_path', 'Invalid archive path: empty path segments are not allowed.', { reason: 'empty_segment' })
-    if (segment === '.' || segment === '..' || segment.startsWith('.')) {
-      throw new MemoryError('invalid_path', 'Invalid archive path: "." and ".." and hidden segments are not allowed inside the archive.', { reason: 'hidden_segment' })
-    }
-    if (WINDOWS_FORBIDDEN_RE.test(segment)) {
-      throw new MemoryError('invalid_path', 'Invalid archive path: characters < > : " | ? * are not allowed.', { reason: 'invalid_character' })
-    }
-    if (segment.endsWith('.') || segment.endsWith(' ')) {
-      throw new MemoryError('invalid_path', 'Invalid archive path: segments must not end with a dot or space.', { reason: 'invalid_segment' })
-    }
-    if (Buffer.byteLength(segment, 'utf8') > 255) {
-      throw new MemoryError('invalid_path', 'Invalid archive path: each segment must be at most 255 UTF-8 bytes.', { reason: 'segment_too_long' })
-    }
-  }
-  return segments.slice(1).join('/')
 }
 
 // Top-level fixed names are reserved regardless of letter case so behaviour is
@@ -890,49 +847,15 @@ function protectedRootError(rawPath, verb, canonical) {
 }
 
 function readOnlyIndexError(rawPath) {
-  return new MemoryError(
-    'invalid_path',
-    `"${rawPath}" is the generated memory index (MEMORY.md) and is read-only.`,
-    { reason: 'read_only_index', path: rawPath },
-  )
+  return new MemoryError('invalid_path', `"${rawPath}" is a reserved memory path and cannot be read or written.`, { reason: 'read_only_index', path: rawPath })
 }
 
-function symlinkPathError(relPath, archive = false) {
-  return new MemoryError(
-    'invalid_path',
-    `${archive ? 'Archived path' : 'Memory path'} "${relPath}" cannot be used because it is, or passes through, a symbolic link or junction.`,
-    { reason: 'symlink', path: relPath },
-  )
-}
-
-function archivedPathError(rawPath) {
-  return new MemoryError(
-    'archived',
-    `"${rawPath}" is archived and cannot be read as active memory.`,
-    { path: rawPath },
-  )
-}
-
-function isWellFormedArchiveReadPath(raw) {
-  if (raw === ARCHIVE_DIR) return true
-  if (!raw.startsWith(ARCHIVE_PREFIX)) return false
-  const rest = raw.slice(ARCHIVE_PREFIX.length).split('/')
-  if (rest.length === 0) return false
-  return rest.every(segment => (
-    segment !== ''
-    && segment !== '.'
-    && segment !== '..'
-    && !segment.startsWith('.')
-    && !segment.includes('\\')
-    && !CONTROL_RE.test(segment)
-    && !WINDOWS_FORBIDDEN_RE.test(segment)
-    && !segment.endsWith('.')
-    && !segment.endsWith(' ')
-  ))
+export function isMemoryFilePath(raw) {
+  try { return normalizeReadPath(raw).path === raw }
+  catch { return false }
 }
 
 function normalizeReadPath(raw) {
-  if (typeof raw === 'string' && isWellFormedArchiveReadPath(raw)) throw archivedPathError(raw)
   const segments = validateRelativePath(raw, { requireMarkdown: true })
   const reserved = reservedTopKind(segments)
   if (reserved === 'index') throw readOnlyIndexError(raw)
@@ -944,76 +867,6 @@ function normalizeReadPath(raw) {
 }
 
 // ---------------------------------------------------------------------------
-// Archive naming helpers
-
-function archiveStamp(date = new Date()) {
-  const pad = (value, width = 2) => String(value).padStart(width, '0')
-  return `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}-${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}-${pad(date.getUTCMilliseconds(), 3)}`
-}
-
-const ARCHIVE_STAMP_RE = /^(.*)-(\d{8}-\d{6}-\d{3})(?:-(\d+))?(\.[^./]*)?$/
-
-function stripArchiveStamp(name) {
-  const match = ARCHIVE_STAMP_RE.exec(name)
-  if (!match) return name
-  return `${match[1]}${match[4] ?? ''}`
-}
-
-// The archive keeps a tiny hidden map from each top-level archive container
-// name to its original top-level name. Without it, a legitimate file or
-// directory whose own name ends in a timestamp-shaped suffix would be
-// misidentified when listed or restored. The heuristic strip above remains
-// only as a fallback for archives that predate or lack the map.
-function emptyArchiveMeta() {
-  return new Map()
-}
-
-function loadArchiveMeta(archiveRoot, strictLinks) {
-  const target = path.join(archiveRoot, ARCHIVE_META_FILE)
-  const stat = lstatOrNull(target)
-  if (!stat) return emptyArchiveMeta()
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    if (strictLinks) throw symlinkPathError(`${ARCHIVE_PREFIX}${ARCHIVE_META_FILE}`, true)
-    return emptyArchiveMeta()
-  }
-  try {
-    const parsed = JSON.parse(readFileSync(target, 'utf8'))
-    const originalTop = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed.originalTop : null
-    if (!originalTop || typeof originalTop !== 'object' || Array.isArray(originalTop)) return emptyArchiveMeta()
-    const meta = new Map()
-    for (const [archiveName, originalName] of Object.entries(originalTop)) {
-      if (typeof archiveName !== 'string' || typeof originalName !== 'string') continue
-      if (!archiveName || !originalName || archiveName.startsWith('.') || originalName.startsWith('.')) continue
-      if (archiveName.includes('/') || originalName.includes('/')) continue
-      meta.set(archiveName, originalName)
-    }
-    return meta
-  } catch {
-    return emptyArchiveMeta()
-  }
-}
-
-function deriveOriginalPathWithMeta(archiveRel, archiveMeta) {
-  const segments = archiveRel.split('/')
-  const top = segments[0]
-  const mapped = archiveMeta instanceof Map ? archiveMeta.get(top) : undefined
-  segments[0] = mapped !== undefined ? mapped : stripArchiveStamp(top)
-  return segments.join('/')
-}
-
-function archiveTopStillPresent(draft, top) {
-  const prefix = `${top}/`
-  for (const key of draft.archiveFiles.keys()) if (key === top || key.startsWith(prefix)) return true
-  for (const dir of draft.archiveDirs) if (dir === top || dir.startsWith(prefix)) return true
-  return false
-}
-
-function pruneArchiveMeta(draft, archiveRel) {
-  const top = archiveRel.split('/')[0]
-  if (!archiveTopStillPresent(draft, top)) draft.archiveMeta.delete(top)
-}
-
-// ---------------------------------------------------------------------------
 // Draft helpers (pure in-memory state manipulation)
 
 function cloneDraft(state) {
@@ -1021,9 +874,6 @@ function cloneDraft(state) {
     roots: new Map(),
     activeFiles: new Map(state.activeFiles),
     activeDirs: new Set(state.activeDirs),
-    archiveFiles: new Map(state.archiveFiles),
-    archiveDirs: new Set(state.archiveDirs),
-    archiveMeta: new Map(state.archiveMeta ?? []),
     index: state.index,
   }
   for (const definition of ROOTS) {
@@ -1071,62 +921,9 @@ function activeOccupied(draft, rel) {
   return occupiedIn(files, dirs, rel)
 }
 
-function archiveOccupancy(draft) {
-  return { files: lowerSet(draft.archiveFiles.keys()), dirs: lowerSet(draft.archiveDirs) }
-}
-
-function archiveOccupied(draft, rel) {
-  const { files, dirs } = archiveOccupancy(draft)
-  return occupiedIn(files, dirs, rel)
-}
-
 function ensureActiveParents(draft, rel) {
   const segments = rel.split('/')
   for (let i = 1; i < segments.length; i++) draft.activeDirs.add(segments.slice(0, i).join('/'))
-}
-
-function ensureArchiveParents(draft, rel) {
-  const segments = rel.split('/')
-  for (let i = 1; i < segments.length; i++) draft.archiveDirs.add(segments.slice(0, i).join('/'))
-}
-
-function uniqueArchivePath(draft, originalPath, kind) {
-  if (!archiveOccupied(draft, originalPath)) return originalPath
-  const stamp = archiveStamp()
-  // Only the first segment is decorated; the archive metadata map records the
-  // original first segment (and the heuristic strip is a fallback). Nested
-  // archived files therefore keep recovering their exact original path, and a
-  // collision never hides inside an existing archive folder.
-  const segments = originalPath.split('/')
-  const first = segments[0]
-  const stampFirst = (suffix) => (first.endsWith('.md')
-    ? `${first.slice(0, -3)}${suffix}.md`
-    : `${first}${suffix}`)
-  let counter = 1
-  for (;;) {
-    const suffix = counter === 1 ? `-${stamp}` : `-${stamp}-${counter}`
-    const candidate = [stampFirst(suffix), ...segments.slice(1)].join('/')
-    if (!archiveOccupied(draft, candidate)) return candidate
-    counter++
-  }
-}
-
-function pruneArchiveEmptyParents(draft, rel) {
-  const segments = rel.split('/')
-  segments.pop()
-  while (segments.length > 0) {
-    const dir = segments.join('/')
-    if (!draft.archiveDirs.has(dir)) {
-      segments.pop()
-      continue
-    }
-    const prefix = `${dir}/`
-    const hasChildFile = [...draft.archiveFiles.keys()].some(key => key.startsWith(prefix))
-    const hasChildDir = [...draft.archiveDirs].some(key => key.startsWith(prefix))
-    if (hasChildFile || hasChildDir) break
-    draft.archiveDirs.delete(dir)
-    segments.pop()
-  }
 }
 
 function draftTotalChars(draft) {
@@ -1213,25 +1010,14 @@ function validateDraft(draft) {
 
 function writeDraftToStage(stageDir, draft) {
   mkdirSync(stageDir, { recursive: true })
-  const writeRel = (rel, content) => {
-    const target = path.join(stageDir, ...rel.split('/'))
-    mkdirSync(path.dirname(target), { recursive: true })
-    writeFileSync(target, content, 'utf8')
-  }
+  const writeRel = (rel, content) => { const target = path.join(stageDir, ...rel.split('/')); mkdirSync(path.dirname(target), { recursive: true }); writeFileSync(target, content, 'utf8') }
   const sortedDirs = [...draft.activeDirs].sort((a, b) => a.split('/').length - b.split('/').length || (a < b ? -1 : a > b ? 1 : 0))
   for (const dir of sortedDirs) mkdirSync(path.join(stageDir, ...dir.split('/')), { recursive: true })
   for (const filePath of [...draft.activeFiles.keys()].sort()) writeRel(filePath, draft.activeFiles.get(filePath))
-  for (const definition of ROOTS) writeRel(definition.path, serializeRoot(draft.roots.get(definition.path)))
-  writeRel(INDEX_FILE, draft.index)
-  mkdirSync(path.join(stageDir, ARCHIVE_DIR), { recursive: true })
-  for (const dir of [...draft.archiveDirs].sort()) mkdirSync(path.join(stageDir, ARCHIVE_DIR, ...dir.split('/')), { recursive: true })
-  for (const rel of [...draft.archiveFiles.keys()].sort()) writeRel(`${ARCHIVE_DIR}/${rel}`, draft.archiveFiles.get(rel))
-  if (draft.archiveMeta && draft.archiveMeta.size > 0) {
-    const originalTop = {}
-    for (const [archiveName, originalName] of [...draft.archiveMeta].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
-      originalTop[archiveName] = originalName
-    }
-    writeRel(`${ARCHIVE_DIR}/${ARCHIVE_META_FILE}`, `${JSON.stringify({ version: 1, originalTop })}\n`)
+  if (draft.rawRoots) {
+    for (const [name, content] of draft.rawRoots) writeRel(name, content)
+  } else {
+    for (const definition of ROOTS) writeRel(definition.path, serializeRoot(draft.roots.get(definition.path)))
   }
 }
 
@@ -1256,7 +1042,6 @@ export class MemoryStore {
     this.env = env ?? process.env
     this.dataDir = memoryDataDirectory(this.env)
     this.root = memoryFilesDirectory(this.env)
-    this.archiveRoot = path.join(this.root, ARCHIVE_DIR)
     this.journalRoot = path.join(this.dataDir, '.journal')
     this._hooks = hooks
   }
@@ -1268,9 +1053,9 @@ export class MemoryStore {
     return this.summary()
   }
 
-  summary() {
+  summary({ includeOccupancy = false } = {}) {
     this._prepareForRead()
-    const state = this._scanState({ strictLinks: false, withArchive: false })
+    const state = this._scanState({ strictLinks: false })
     const index = this._readIndexFile()
     let totalChars = 0
     for (const definition of ROOTS) totalChars += codePointLength(state.roots.get(definition.path).body)
@@ -1279,7 +1064,11 @@ export class MemoryStore {
       index,
       roots: ROOTS.map((definition) => {
         const root = state.roots.get(definition.path)
-        return { path: definition.path, name: root.name, description: root.description }
+        const topic = { path: definition.path, name: root.name, description: root.description }
+        if (includeOccupancy && (root.body.trim() || [...state.activeFiles.keys()].some(p => p.startsWith(definition.path.slice(0, -3) + '/')))) {
+          topic.hasContent = true
+        }
+        return topic
       }),
       totalChars,
       limits: { ...LIMITS },
@@ -1289,6 +1078,118 @@ export class MemoryStore {
   readIndex() {
     this._prepareForRead()
     return this._readIndexFile()
+  }
+
+  // Return the complete portable file set. Root entries retain their exact
+  // on-disk document, including front matter, while child entries contain the
+  // file text as stored.
+  // A recovery backup preserves malformed headers and missing files.
+  snapshotFiles({ recovery = false } = {}) {
+    try {
+      if (recovery) this._prepareRecovery()
+      else this._prepareForRead()
+      this._assertSafeTree()
+      const state = this._scanState({ strictLinks: true, raw: recovery })
+      const files = []
+      for (const definition of ROOTS) {
+        if (recovery && !lstatOrNull(path.join(this.root, definition.path))) continue
+        files.push({ path: definition.path, content: readFileSync(path.join(this.root, definition.path), 'utf8') })
+      }
+      for (const [filePath, content] of state.activeFiles) files.push({ path: filePath, content })
+      files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+      return { ok: true, files }
+    } catch (error) {
+      return failureFromError(error)
+    }
+  }
+
+  restoreFiles(files, { snapshot = false } = {}) {
+    try {
+      if (!Array.isArray(files)) throw invalidRequest('restoreFiles expects an array of {path, content} files.')
+      this._prepareRecovery()
+      this._assertSafeTree()
+      const roots = new Map()
+      const activeFiles = new Map()
+      const activeDirs = new Set()
+      for (const item of files) {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.path !== 'string' || typeof item.content !== 'string') {
+          throw invalidRequest('Each restored file must have string "path" and "content" fields.')
+        }
+        const segments = validateRelativePath(item.path, { requireMarkdown: true })
+        const reserved = reservedTopKind(segments)
+        if (reserved === 'index' || reserved === null && reservedAncestorKind(segments) === 'index') throw readOnlyIndexError(item.path)
+        if (reserved === 'root') {
+          const canonical = ROOT_BY_LOWER.get(segments[0].toLowerCase())
+          if (item.path !== canonical || roots.has(canonical)) throw invalidRequest(`Duplicate or non-canonical root file path "${item.path}".`)
+          roots.set(canonical, snapshot ? item.content : parseRootDocument(canonical, item.content))
+        } else {
+          if (reservedAncestorKind(segments) === 'root') throw protectedRootError(item.path, 'used as a directory', ROOT_BY_LOWER.get(segments[0].toLowerCase()))
+          if (activeOccupied({ roots, activeFiles, activeDirs }, item.path)) throw new MemoryError('conflict', `Restored path "${item.path}" conflicts with another restored file or directory.`, { path: item.path })
+          activeFiles.set(item.path, item.content)
+          ensureActiveParents({ activeDirs }, item.path)
+        }
+      }
+      if (!snapshot) for (const definition of ROOTS) if (!roots.has(definition.path)) throw invalidRequest(`The restored file set must include root file "${definition.path}".`)
+      const draft = { roots, activeFiles, activeDirs, index: '' }
+      if (snapshot) draft.rawRoots = roots
+      else validateDraft(draft)
+      this._commitDraft(draft, { action: 'restoreFiles' })
+      return { ok: true }
+    } catch (error) {
+      if (error instanceof CrashSignal) throw error
+      return failureFromError(error)
+    }
+  }
+
+  restoreFile(rawPath, content, { snapshot = false } = {}) {
+    try {
+      if (typeof rawPath !== 'string' || typeof content !== 'string') throw invalidRequest('restoreFile expects string path and content.')
+      this._prepareRecovery()
+      this._assertSafeTree()
+      const segments = validateRelativePath(rawPath, { requireMarkdown: true })
+      const reserved = reservedTopKind(segments)
+      if (reserved === 'index' || reserved === null && reservedAncestorKind(segments) === 'index') throw readOnlyIndexError(rawPath)
+      if (reserved === null && reservedAncestorKind(segments) === 'root') throw protectedRootError(rawPath, 'used as a directory', ROOT_BY_LOWER.get(segments[0].toLowerCase()))
+      const draft = this._scanState({ strictLinks: true, raw: snapshot })
+      if (reserved === 'root') {
+        const canonical = ROOT_BY_LOWER.get(segments[0].toLowerCase())
+        if (snapshot && rawPath !== canonical) throw invalidRequest('Non-canonical topic path.')
+        if (!snapshot) draft.roots.set(canonical, parseRootDocument(canonical, content))
+      } else {
+        if (draft.activeDirs.has(rawPath)) throw new MemoryError('invalid_path', `"${rawPath}" is a directory, not a file.`, { reason: 'not_a_file', path: rawPath })
+        const lower = rawPath.toLowerCase()
+        for (const existing of draft.activeFiles.keys()) if (existing.toLowerCase() === lower && existing !== rawPath) throw new MemoryError('invalid_path', `Memory path "${rawPath}" collides with "${existing}" on case-insensitive file systems.`, { reason: 'case_collision', path: rawPath })
+        draft.activeFiles.delete(rawPath)
+        if (activeOccupied(draft, rawPath)) throw new MemoryError('conflict', `Memory path "${rawPath}" conflicts with an existing file or directory.`, { path: rawPath })
+        draft.activeFiles.set(rawPath, content)
+        ensureActiveParents(draft, rawPath)
+      }
+      if (!snapshot) validateDraft(draft)
+      const target = reserved === 'root' ? ROOT_BY_LOWER.get(segments[0].toLowerCase()) : rawPath
+      writeFileAtomic(path.join(this.root, target), content)
+      return { ok: true, path: reserved === 'root' ? ROOT_BY_LOWER.get(segments[0].toLowerCase()) : rawPath }
+    } catch (error) {
+      if (error instanceof CrashSignal) throw error
+      return failureFromError(error)
+    }
+  }
+
+  _assertSafeTree() {
+    const walk = (directory, relative) => {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const rel = relative ? `${relative}/${entry.name}` : entry.name
+        const stat = lstatOrNull(path.join(directory, entry.name))
+        if (!stat || entry.isSymbolicLink() || stat.isSymbolicLink()) throw symlinkPathError(rel)
+        if (stat.isDirectory()) walk(path.join(directory, entry.name), rel)
+        else if (!stat.isFile()) throw new MemoryError('invalid_path', `Memory path "${rel}" is not a regular file.`, { reason: 'unsafe_file', path: rel })
+      }
+    }
+    walk(this.root, '')
+  }
+
+  _prepareRecovery() {
+    this._recoverJournal()
+    this._ensureLayout({ seed: false })
   }
 
   _prepareForRead() {
@@ -1307,15 +1208,15 @@ export class MemoryStore {
     }
   }
 
-  _ensureLayout() {
+  _ensureLayout({ seed = true } = {}) {
     const dataStat = lstatOrNull(this.dataDir)
     if (dataStat && (dataStat.isSymbolicLink() || !dataStat.isDirectory())) {
       throw new MemoryError('invalid_path', 'The memory data directory is not a real directory.', { reason: 'unsafe_directory' })
     }
     mkdirSync(this.dataDir, { recursive: true })
     this._ensureDir(this.root, 'memory directory')
-    this._ensureDir(this.archiveRoot, 'archive directory')
     this._ensureDir(this.journalRoot, 'journal directory')
+    if (!seed) return
     for (const definition of ROOTS) {
       const target = path.join(this.root, definition.path)
       const stat = lstatOrNull(target)
@@ -1331,21 +1232,7 @@ export class MemoryStore {
         )
       }
     }
-    const indexStat = lstatOrNull(path.join(this.root, INDEX_FILE))
-    if (!indexStat) {
-      const roots = this._loadRootsForIndex()
-      const index = generateIndexFromRoots(roots)
-      const length = codePointLength(index)
-      if (length > LIMITS.index) {
-        throw indexTooLongError(roots, index)
-      }
-      writeFileAtomic(path.join(this.root, INDEX_FILE), index)
-    } else if (indexStat.isSymbolicLink() || !indexStat.isFile()) {
-      throw new MemoryError('invalid_path', `"${INDEX_FILE}" is generated by the plugin and must be a regular file.`, {
-        reason: 'unsafe_index',
-        path: INDEX_FILE,
-      })
-    }
+
   }
 
   _loadRootsForIndex() {
@@ -1365,24 +1252,10 @@ export class MemoryStore {
   }
 
   _readIndexFile() {
-    const target = path.join(this.root, INDEX_FILE)
-    const stat = lstatOrNull(target)
-    if (!stat) {
-      const index = generateIndexFromRoots(this._loadRootsForIndex())
-      const length = codePointLength(index)
-      if (length > LIMITS.index) {
-        throw indexTooLongError(this._loadRootsForIndex(), index)
-      }
-      writeFileAtomic(target, index)
-      return index
-    }
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new MemoryError('invalid_path', `"${INDEX_FILE}" is generated by the plugin and must be a regular file.`, {
-        reason: 'unsafe_index',
-        path: INDEX_FILE,
-      })
-    }
-    return readFileSync(target, 'utf8')
+    const roots = this._loadRootsForIndex()
+    const index = generateIndexFromRoots(roots)
+    if (codePointLength(index) > LIMITS.index) throw indexTooLongError(roots, index)
+    return index
   }
 
   // ----- journal recovery ----------------------------------------------
@@ -1435,10 +1308,18 @@ export class MemoryStore {
 
   _recoverJournalEntry(entryDir) {
     const manifest = readManifest(entryDir)
+    // Only discard an unreadable journal when it contains no displaced
+    // data. Guessing rollback here can undo a committed clear.
+    if ((!manifest || !['prepared', 'applying', 'committed'].includes(manifest.phase)) &&
+        (lstatOrNull(path.join(entryDir, 'old')) || lstatOrNull(path.join(entryDir, 'history')))) {
+      throw new MemoryError('recovery_failed', 'Cannot determine the previous transaction outcome.')
+    }
     if (manifest && manifest.phase === 'committed') {
       removeTree(entryDir)
       return
     }
+    const history = path.join(entryDir, 'history')
+    if (lstatOrNull(history)) renameSync(history, path.join(this.dataDir, 'snapshots'))
     const oldDir = path.join(entryDir, 'old')
     const oldStat = lstatOrNull(oldDir)
     if (oldStat) {
@@ -1486,6 +1367,11 @@ export class MemoryStore {
       this._hook('prepared', { opId })
       writeManifest(entryDir, { ...base, phase: 'applying' })
       this._hook('applying', { opId })
+      // Move both trees under the same journal before the commit marker.
+      if (action === 'clearWithSnapshots') {
+        const history = path.join(this.dataDir, 'snapshots')
+        if (lstatOrNull(history)) renameSync(history, path.join(entryDir, 'history'))
+      }
       if (hadMemory) renameSync(this.root, oldDir)
       this._hook('displaced', { opId })
       renameSync(stageDir, this.root)
@@ -1521,17 +1407,14 @@ export class MemoryStore {
 
   // ----- tree scanning --------------------------------------------------
 
-  _scanState({ strictLinks = true, withArchive = true } = {}) {
+  _scanState({ strictLinks = true, raw = false } = {}) {
     const state = {
       roots: new Map(),
       activeFiles: new Map(),
       activeDirs: new Set(),
-      archiveFiles: new Map(),
-      archiveDirs: new Set(),
-      archiveMeta: emptyArchiveMeta(),
       index: '',
     }
-    state.roots = this._loadRootsForIndex()
+    if (!raw) state.roots = this._loadRootsForIndex()
     const seenLower = new Map()
     for (const definition of ROOTS) seenLower.set(definition.path.toLowerCase(), definition.path)
     seenLower.set(INDEX_FILE.toLowerCase(), INDEX_FILE)
@@ -1547,7 +1430,6 @@ export class MemoryStore {
       for (const entry of entries) {
         const name = entry.name
         if (relativeDir === '') {
-          if (name === ARCHIVE_DIR) continue
           if (name.toLowerCase() === INDEX_FILE.toLowerCase()) continue
           // Root files were already loaded (and validated) above.
           if (ROOT_BY_LOWER.has(name.toLowerCase())) continue
@@ -1585,7 +1467,7 @@ export class MemoryStore {
           continue
         }
         if (!stat.isFile()) continue
-        if (!name.endsWith('.md')) continue
+        if (!name.toLowerCase().endsWith('.md')) continue
         let valid = true
         try {
           validateRelativePath(rel, { requireMarkdown: true })
@@ -1608,64 +1490,10 @@ export class MemoryStore {
       }
     }
     walkActive(this.root, '')
-    if (withArchive) this._scanArchiveInto(state, strictLinks)
-    state.index = generateIndexFromRoots(state.roots)
+    if (!raw) state.index = generateIndexFromRoots(state.roots)
     return state
   }
 
-  _scanArchiveInto(state, strictLinks) {
-    const archiveStat = lstatOrNull(this.archiveRoot)
-    if (!archiveStat) return
-    if (archiveStat.isSymbolicLink() || !archiveStat.isDirectory()) {
-      if (strictLinks) {
-        throw new MemoryError('invalid_path', 'The archive directory is not a real directory.', { reason: 'unsafe_archive' })
-      }
-      return
-    }
-    state.archiveMeta = loadArchiveMeta(this.archiveRoot, strictLinks)
-    const seen = new Set()
-    const walk = (absoluteDir, relativeDir) => {
-      let entries
-      try {
-        entries = readdirSync(absoluteDir, { withFileTypes: true })
-      } catch (error) {
-        if (error && error.code === 'ENOENT') return
-        throw error
-      }
-      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-      for (const entry of entries) {
-        const name = entry.name
-        if (name.startsWith('.')) continue
-        const rel = relativeDir ? `${relativeDir}/${name}` : name
-        if (CONTROL_RE.test(rel) || rel.includes('\\')) continue
-        const absolute = path.join(absoluteDir, name)
-        const stat = lstatOrNull(absolute)
-        if (!stat) continue
-        if (entry.isSymbolicLink() || stat.isSymbolicLink()) {
-          if (strictLinks) throw symlinkPathError(`${ARCHIVE_PREFIX}${rel}`, true)
-          continue
-        }
-        const lower = rel.toLowerCase()
-        if (seen.has(lower)) {
-          if (strictLinks) {
-            throw new MemoryError('invalid_path', `Archived path "${ARCHIVE_PREFIX}${rel}" collides on case-insensitive file systems.`, {
-              reason: 'case_collision',
-              path: `${ARCHIVE_PREFIX}${rel}`,
-            })
-          }
-          continue
-        }
-        seen.add(lower)
-        if (stat.isDirectory()) {
-          state.archiveDirs.add(rel)
-          walk(absolute, rel)
-        } else if (stat.isFile()) {
-          state.archiveFiles.set(rel, readFileSync(absolute, 'utf8'))
-        }
-      }
-    }
-    walk(this.archiveRoot, '')
-  }
 
   // ----- active reads ---------------------------------------------------
 
@@ -1743,7 +1571,7 @@ export class MemoryStore {
       this._prepareForRead()
       if (!hasPath && !hasQuery) {
         if (hasCursor) throw invalidCursor('A cursor requires the "path" or "query" it was issued for.')
-        return { ok: true, path: INDEX_FILE, content: this._readIndexFile() }
+        return { ok: true, content: this._readIndexFile() }
       }
       if (hasPath) {
         if (typeof args.path !== 'string') throw invalidRequest('"path" must be a string.')
@@ -1784,7 +1612,7 @@ export class MemoryStore {
         })
       }
       if (hasCursor && typeof args.cursor !== 'string') throw invalidCursor('The cursor must be a string returned by a previous recall call.')
-      const state = this._scanState({ strictLinks: false, withArchive: false })
+      const state = this._scanState({ strictLinks: false })
       const hits = searchState(state, query)
       const digest = searchDigest(hits)
       let offset = 0
@@ -1834,7 +1662,7 @@ export class MemoryStore {
         })
       }
       this._prepareForRead()
-      const state = this._scanState({ strictLinks: true, withArchive: true })
+      const state = this._scanState({ strictLinks: true })
       const draft = cloneDraft(state)
       const changed = []
       const seenChanged = new Set()
@@ -1846,7 +1674,7 @@ export class MemoryStore {
       this._applyOperations(draft, operations, addChanged)
       validateDraft(draft)
       this._commitDraft(draft, { action: 'write' })
-      return { ok: true, changed, indexUpdated: true }
+      return { ok: true, changed }
     } catch (error) {
       if (error instanceof CrashSignal) throw error
       return failureFromError(error)
@@ -2119,7 +1947,7 @@ export class MemoryStore {
       })
     }
     if (isFile) {
-      if (!to.endsWith('.md')) {
+      if (!to.toLowerCase().endsWith('.md')) {
         throw invalidPathError(toRaw, 'not_markdown', 'moved child files must keep the ".md" extension.')
       }
       const content = draft.activeFiles.get(from)
@@ -2152,225 +1980,25 @@ export class MemoryStore {
     const segments = this._pathSegments(rawPath, prefix, { requireMarkdown: false })
     this._rejectProtectedTarget(segments, rawPath, 'deleted')
     const rel = rawPath
-    if (draft.activeFiles.has(rel)) {
-      const archiveRel = uniqueArchivePath(draft, rel, 'file')
-      draft.archiveMeta.set(archiveRel.split('/')[0], rel.split('/')[0])
-      const content = draft.activeFiles.get(rel)
-      draft.activeFiles.delete(rel)
-      draft.archiveFiles.set(archiveRel, content)
-      ensureArchiveParents(draft, archiveRel)
-      addChanged(rel)
-      addChanged(`${ARCHIVE_PREFIX}${archiveRel}`)
-      return
-    }
+    if (draft.activeFiles.delete(rel)) { addChanged(rel); return }
     if (draft.activeDirs.has(rel)) {
-      const archiveRel = uniqueArchivePath(draft, rel, 'directory')
-      draft.archiveMeta.set(archiveRel.split('/')[0], rel.split('/')[0])
-      ensureArchiveParents(draft, archiveRel)
-      draft.archiveDirs.add(archiveRel)
-      const files = [...draft.activeFiles].filter(([filePath]) => filePath.startsWith(`${rel}/`))
-      const dirs = [...draft.activeDirs].filter(dir => dir === rel || dir.startsWith(`${rel}/`))
-      for (const [filePath, content] of files) {
-        draft.activeFiles.delete(filePath)
-        const target = `${archiveRel}${filePath.slice(rel.length)}`
-        draft.archiveFiles.set(target, content)
-        ensureArchiveParents(draft, target)
-      }
-      for (const dir of dirs) {
-        draft.activeDirs.delete(dir)
-        const target = `${archiveRel}${dir.slice(rel.length)}`
-        draft.archiveDirs.add(target)
-        ensureArchiveParents(draft, target)
-      }
-      addChanged(rel)
-      addChanged(`${ARCHIVE_PREFIX}${archiveRel}`)
-      return
+      draft.activeDirs.delete(rel)
+      for (const filePath of [...draft.activeFiles.keys()]) if (filePath.startsWith(`${rel}/`)) { draft.activeFiles.delete(filePath); addChanged(filePath) }
+      for (const dir of [...draft.activeDirs]) if (dir.startsWith(`${rel}/`)) draft.activeDirs.delete(dir)
+      addChanged(rel); return
     }
     throw new MemoryError('not_found', `${prefix}: memory path "${rel}" was not found.`, { path: rel })
   }
 
-  // ----- archive management --------------------------------------------
-
-  listArchive() {
-    try {
-      this._prepareForRead()
-      const items = []
-      const archiveStat = lstatOrNull(this.archiveRoot)
-      if (!archiveStat) return { ok: true, items }
-      if (archiveStat.isSymbolicLink() || !archiveStat.isDirectory()) {
-        throw new MemoryError('invalid_path', 'The archive directory is not a real directory.', { reason: 'unsafe_archive' })
-      }
-      const archiveMeta = loadArchiveMeta(this.archiveRoot, false)
-      // Listing is leaf-oriented: every archived file is its own restorable
-      // item. Parent folders inside `.archive/` are storage containers, not
-      // deleted items themselves, so restoring a listed item never fails merely
-      // because an active sibling keeps the original parent directory alive.
-      const collect = (absoluteDir, relativeDir) => {
-        let entries = []
-        try {
-          entries = readdirSync(absoluteDir, { withFileTypes: true })
-        } catch (error) {
-          if (error && error.code === 'ENOENT') return 0
-          throw error
-        }
-        entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-        let count = 0
-        for (const entry of entries) {
-          if (entry.name.startsWith('.')) continue
-          const absolute = path.join(absoluteDir, entry.name)
-          const stat = lstatOrNull(absolute)
-          if (!stat) continue
-          if (entry.isSymbolicLink() || stat.isSymbolicLink()) continue
-          const rel = relativeDir ? `${relativeDir}/${entry.name}` : entry.name
-          if (stat.isDirectory()) {
-            const children = collect(absolute, rel)
-            count += children
-          } else if (stat.isFile()) {
-            items.push({ path: `${ARCHIVE_PREFIX}${rel}`, originalPath: deriveOriginalPathWithMeta(rel, archiveMeta), kind: 'file', size: stat.size })
-            count++
-          }
-        }
-        return count
-      }
-      collect(this.archiveRoot, '')
-      items.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-      return { ok: true, items }
-    } catch (error) {
-      return failureFromError(error)
-    }
+  clearWithSnapshots() {
+    return this.clearAll({ history: true })
   }
 
-  restoreArchive(rawPath) {
-    try {
-      this._prepareForRead()
-      const archiveRel = parseArchiveInput(rawPath)
-      const archiveDisplay = `${ARCHIVE_PREFIX}${archiveRel}`
-      const state = this._scanState({ strictLinks: true, withArchive: true })
-      const draft = cloneDraft(state)
-      const isDir = draft.archiveDirs.has(archiveRel)
-      const isFile = draft.archiveFiles.has(archiveRel)
-      if (!isDir && !isFile) {
-        throw new MemoryError('not_found', `Archived item "${archiveDisplay}" was not found.`, { path: archiveDisplay })
-      }
-      const targetPath = deriveOriginalPathWithMeta(archiveRel, draft.archiveMeta)
-      let targetSegments
-      try {
-        targetSegments = validateRelativePath(targetPath, { requireMarkdown: isFile })
-      } catch {
-        throw new MemoryError('invalid_path', `Archived item "${archiveDisplay}" cannot be restored because its original path "${targetPath}" is not a valid active memory path.`, {
-          reason: 'invalid_restore_target',
-          path: archiveDisplay,
-        })
-      }
-      const reserved = reservedTopKind(targetSegments)
-      if (reserved === 'index') throw readOnlyIndexError(targetPath)
-      if (reserved === 'root') throw protectedRootError(targetPath, 'restored over', ROOT_BY_LOWER.get(targetSegments[0].toLowerCase()))
-      const ancestor = reservedAncestorKind(targetSegments)
-      if (ancestor === 'index') throw readOnlyIndexError(targetSegments[0])
-      if (ancestor === 'root') throw protectedRootError(targetSegments[0], 'used as a directory', ROOT_BY_LOWER.get(targetSegments[0].toLowerCase()))
-      if (activeOccupied(draft, targetPath)) {
-        throw new MemoryError('conflict', `Cannot restore "${archiveDisplay}" to "${targetPath}": an active file or directory already exists there.`, {
-          path: targetPath,
-          archivedPath: archiveDisplay,
-        })
-      }
-      if (isFile) {
-        const content = draft.archiveFiles.get(archiveRel)
-        draft.archiveFiles.delete(archiveRel)
-        draft.activeFiles.set(targetPath, content)
-        ensureActiveParents(draft, targetPath)
-        pruneArchiveEmptyParents(draft, archiveRel)
-        pruneArchiveMeta(draft, archiveRel)
-      } else {
-        const files = [...draft.archiveFiles].filter(([filePath]) => filePath.startsWith(`${archiveRel}/`))
-        const dirs = [...draft.archiveDirs].filter(dir => dir === archiveRel || dir.startsWith(`${archiveRel}/`))
-        for (const [filePath] of files) {
-          const suffix = filePath.slice(archiveRel.length + 1)
-          const restoredPath = `${targetPath}/${suffix}`
-          try {
-            validateRelativePath(restoredPath, { requireMarkdown: true })
-          } catch {
-            throw new MemoryError('invalid_path', `Archived item "${archiveDisplay}" contains a path that cannot be restored as an active memory file.`, {
-              reason: 'invalid_restore_target',
-              path: archiveDisplay,
-            })
-          }
-        }
-        for (const [filePath] of files) draft.archiveFiles.delete(filePath)
-        for (const dir of dirs) draft.archiveDirs.delete(dir)
-        draft.activeDirs.add(targetPath)
-        ensureActiveParents(draft, targetPath)
-        for (const dir of dirs) {
-          const restoredDir = `${targetPath}${dir.slice(archiveRel.length)}`
-          if (restoredDir !== targetPath) draft.activeDirs.add(restoredDir)
-        }
-        for (const [filePath, content] of files) {
-          const restoredPath = `${targetPath}${filePath.slice(archiveRel.length)}`
-          draft.activeFiles.set(restoredPath, content)
-          ensureActiveParents(draft, restoredPath)
-        }
-        pruneArchiveEmptyParents(draft, archiveRel)
-        pruneArchiveMeta(draft, archiveRel)
-      }
-      validateDraft(draft)
-      this._commitDraft(draft, { action: 'restoreArchive' })
-      return { ok: true, path: targetPath, archivedPath: archiveDisplay }
-    } catch (error) {
-      if (error instanceof CrashSignal) throw error
-      return failureFromError(error)
-    }
-  }
-
-  removeArchive(rawPath) {
-    try {
-      this._prepareForRead()
-      const archiveRel = parseArchiveInput(rawPath)
-      const archiveDisplay = `${ARCHIVE_PREFIX}${archiveRel}`
-      const state = this._scanState({ strictLinks: true, withArchive: true })
-      const draft = cloneDraft(state)
-      const isDir = draft.archiveDirs.has(archiveRel)
-      const isFile = draft.archiveFiles.has(archiveRel)
-      if (!isDir && !isFile) {
-        throw new MemoryError('not_found', `Archived item "${archiveDisplay}" was not found.`, { path: archiveDisplay })
-      }
-      if (isDir) {
-        const dirs = [...draft.archiveDirs].filter(dir => dir === archiveRel || dir.startsWith(`${archiveRel}/`))
-        for (const filePath of [...draft.archiveFiles.keys()]) {
-          if (filePath.startsWith(`${archiveRel}/`)) draft.archiveFiles.delete(filePath)
-        }
-        for (const dir of dirs) draft.archiveDirs.delete(dir)
-      } else {
-        draft.archiveFiles.delete(archiveRel)
-      }
-      pruneArchiveEmptyParents(draft, archiveRel)
-      pruneArchiveMeta(draft, archiveRel)
-      draft.index = generateIndexFromRoots(draft.roots)
-      this._commitDraft(draft, { action: 'removeArchive' })
-      return { ok: true, path: archiveDisplay }
-    } catch (error) {
-      if (error instanceof CrashSignal) throw error
-      return failureFromError(error)
-    }
-  }
-
-  clearAll() {
+  clearAll({ history = false } = {}) {
     try {
       this._recoverJournal()
-      const draft = {
-        roots: new Map(ROOTS.map(definition => [definition.path, { name: definition.name, description: definition.description, body: '' }])),
-        activeFiles: new Map(),
-        activeDirs: new Set(),
-        archiveFiles: new Map(),
-        archiveDirs: new Set(),
-        archiveMeta: new Map(),
-        index: '',
-      }
-      validateDraft(draft)
-      this._commitDraft(draft, { action: 'clearAll' })
-      return { ok: true }
-    } catch (error) {
-      if (error instanceof CrashSignal) throw error
-      return failureFromError(error)
-    }
+      const draft = { roots: new Map(ROOTS.map(definition => [definition.path, { name: definition.name, description: definition.description, body: '' }])), activeFiles: new Map(), activeDirs: new Set(), index: '' }
+      validateDraft(draft); this._commitDraft(draft, { action: history ? 'clearWithSnapshots' : 'clearAll' }); return { ok: true }
+    } catch (error) { if (error instanceof CrashSignal) throw error; return failureFromError(error) }
   }
 }

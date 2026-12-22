@@ -125,7 +125,7 @@ async function call(route, options = {}) {
 
 // Activate the settings Host with a temporary DSH_HOME. The returned helpers
 // always use the single route the plugin registered.
-function harness(t, prepare) {
+function harness(t, prepare, createSnapshotStore) {
   const root = mkdtempSync(join(tmpdir(), 'memory-together-settings-'))
   const previous = process.env.DSH_HOME
   if (typeof prepare === 'function') prepare(root)
@@ -149,7 +149,16 @@ function harness(t, prepare) {
     else process.env.DSH_HOME = previous
     try { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) } catch { /* Windows may hold a handle briefly */ }
   })
-  apply(ctx)
+  const injectedStore = new MemoryStore()
+  const snapshotStore = createSnapshotStore
+    ? createSnapshotStore(injectedStore)
+    : {
+        async list() { return { ok: true, items: [] } },
+        async read() { return { ok: false, error: 'snapshot_not_found' } },
+        async restore() { return { ok: false, error: 'snapshot_not_found' } },
+        async clearAll() { return injectedStore.clearAll() },
+      }
+  apply(ctx, { store: injectedStore, snapshotStore })
   const jsonHeaders = { [SETTINGS_HEADER]: '1', 'content-type': JSON_TYPE }
   return {
     root,
@@ -219,7 +228,6 @@ test('module exports, exact route registration and activation seed nine empty to
   assert.ok(ROOTS.every(root => root.description === DEFAULT_DESCRIPTION))
   assert.ok(existsSync(h.memoryDir))
   for (const file of TOPIC_FILES) assert.ok(existsSync(join(h.memoryDir, file)), file + ' should exist')
-  assert.ok(existsSync(join(h.memoryDir, 'MEMORY.md')))
   assert.equal(isMemoryEnabled(), true, 'memory is enabled by default')
   assert.equal(existsSync(join(h.dataDir, 'state.json')), false, 'default-enabled needs no state file yet')
 
@@ -227,9 +235,8 @@ test('module exports, exact route registration and activation seed nine empty to
   assert.equal(r.status, 200)
   assertNoStore(r)
   assert.equal(r.headers['content-type'], JSON_TYPE)
-  assert.deepEqual(Object.keys(r.body).sort(), ['archiveCount', 'enabled', 'memory'])
+  assert.deepEqual(Object.keys(r.body).sort(), ['enabled', 'memory'])
   assert.equal(r.body.enabled, true)
-  assert.equal(r.body.archiveCount, 0)
   const memory = r.body.memory
   assert.deepEqual(Object.keys(memory).sort(), ['index', 'limits', 'roots', 'totalChars'])
   assert.deepEqual(memory.roots, ROOTS.map(({ path, name, description }) => ({ path, name, description })))
@@ -271,7 +278,7 @@ test('module exports, exact route registration and activation seed nine empty to
   assert.equal(secondRoutes[0].path, ROUTE)
   assert.equal(secondRoutes[0].kind, 'exact')
   assert.equal(readFileSync(join(h.memoryDir, 'interests.md'), 'utf8'), before)
-  assert.deepEqual(readdirSync(h.memoryDir).filter(item => item.endsWith('.md')).sort(), [...TOPIC_FILES, 'MEMORY.md'].sort())
+  assert.deepEqual(readdirSync(h.memoryDir).filter(item => item.endsWith('.md')).sort(), [...TOPIC_FILES].sort())
   assert.equal(readFileSync(legacyFile, 'utf8'), '{"legacy":true}', 'old explore data must stay untouched')
   assert.deepEqual(readdirSync(join(h.root, 'explore-together')), ['legacy.json'])
   assert.deepEqual(readdirSync(h.root).sort(), ['explore-together', 'memory-together'], 'no profile or legacy artifacts are created')
@@ -418,7 +425,6 @@ test('space, file-read and search expose the seeded nine-topic memory with read-
   assert.equal(r.status, 200)
   assertNoStore(r)
   assert.equal(r.body.enabled, true)
-  assert.equal(r.body.archiveCount, 0)
   const memory = r.body.memory
   assert.equal(memory.roots.length, 9)
   assert.deepEqual(memory.roots.map(root => root.path), TOPIC_FILES)
@@ -481,8 +487,6 @@ test('space, file-read and search expose the seeded nine-topic memory with read-
   for (const item of r.body.results) {
     assert.equal(typeof item.path, 'string')
     assert.equal(typeof item.snippet, 'string')
-    assert.notEqual(item.path, 'MEMORY.md')
-    assert.ok(!item.path.startsWith('.archive/'))
   }
   r = await h.post({ action: 'search', query: '肖邦' })
   assert.equal(r.status, 200)
@@ -517,10 +521,10 @@ test('space, file-read and search expose the seeded nine-topic memory with read-
 
   // readActive failures keep their contract codes and reveal no paths or
   // messages. Direct store results are the oracle for path classification.
-  for (const path of ['../outside.md', '/etc/passwd', 'interests\\music.md', 'MEMORY.md', '.archive/x.md', 'interests', 'interests/.hidden.md', '']) {
+  for (const path of ['../outside.md', '/etc/passwd', 'interests\\music.md', 'interests', 'interests/.hidden.md', '']) {
     const direct = await store.readActive(path)
     assert.equal(direct.ok, false, 'store should reject ' + JSON.stringify(path))
-    assert.ok(['invalid_path', 'archived'].includes(direct.error), 'store classification for ' + JSON.stringify(path))
+    assert.equal(direct.error, 'invalid_path', 'store classification for ' + JSON.stringify(path))
     r = await h.post({ action: 'file-read', path })
     assertError(r, 400, direct.error)
     assert.ok(!r.text.includes('outside'))
@@ -536,137 +540,193 @@ test('space, file-read and search expose the seeded nine-topic memory with read-
   }
 })
 
-test('archive-list, archive-restore and archive-delete use stable contract codes and real archive state', async t => {
-  const h = harness(t)
+test('snapshot actions validate parameters, keep stable codes and stay usable while memory is off', async t => {
+  const manifest = {
+    version: 1,
+    id: '1700000000000-snapshot',
+    createdAt: 1700000000000,
+    files: [
+      { path: 'interests.md', sha256: 'a'.repeat(64), size: 128 },
+      { path: 'interests/music.md', sha256: 'b'.repeat(64), size: 64 },
+    ],
+  }
+  const calls = []
+  let cleared = false
+  let busy = false
+  let clearFailure = false
+  const h = harness(t, undefined, injectedStore => ({
+    async list() {
+      calls.push(['list'])
+      return { ok: true, items: cleared ? [] : [manifest] }
+    },
+    async read(id, path) {
+      calls.push(['read', id, path])
+      if (busy) return { ok: false, error: 'busy', message: 'private lock path' }
+      if (id === 'corrupt') return { ok: false, error: 'snapshot_corrupt', message: 'private snapshot path' }
+      if (id === 'missing' || path === 'missing.md') {
+        return { ok: false, error: 'snapshot_not_found', message: 'private snapshot path' }
+      }
+      return { ok: true, id, path, content: MUSIC_BODY }
+    },
+    async restore(id, options) {
+      calls.push(['restore', id, options])
+      if (busy) return { ok: false, error: 'busy', message: 'private lock path' }
+      if (id === 'capture-failed') return { ok: false, error: 'capture_failed', message: 'private snapshot path' }
+      if (id === 'restore-failed') return { ok: false, error: 'restore_failed', message: 'private snapshot path' }
+      if (id === 'missing' || options.path === 'missing.md') {
+        return { ok: false, error: 'snapshot_not_found', message: 'private snapshot path' }
+      }
+      return { ok: true, snapshotId: id, scope: options.path ? 'file' : 'all' }
+    },
+    async clearAll() {
+      calls.push(['clear'])
+      if (busy) return { ok: false, error: 'busy', message: 'private lock path' }
+      if (clearFailure) return { ok: false, error: 'clear_failed', message: 'private snapshot path' }
+      cleared = true
+      return injectedStore.clearAll()
+    },
+  }))
   const store = h.getStore()
   await seed(store)
 
-  // Initially empty.
-  let r = await h.post({ action: 'archive-list' })
+  let r = await h.post({ action: 'off' })
   assert.equal(r.status, 200)
-  assertNoStore(r)
-  assert.deepEqual(r.body, { items: [] })
+  assert.deepEqual(r.body, { enabled: false })
+  assert.equal(isMemoryEnabled(), false)
 
-  // Deleting a child moves it into .archive/ and removes it from active
-  // operations: archive-list sees it, search/file-read do not.
-  await writeOk(store, [{ action: 'delete', path: 'relations/family.md' }])
-  r = await h.post({ action: 'archive-list' })
-  assert.equal(r.status, 200)
-  assertNoStore(r)
-  assert.deepEqual(Object.keys(r.body), ['items'])
-  assert.equal(r.body.items.length, 1)
-  const item = r.body.items[0]
-  assert.ok(item.path.startsWith('.archive/'))
-  // A deleted nested child is listed as its archived leaf file, so the path
-  // handed to the settings page can be restored or removed directly.
-  assert.equal(item.path, '.archive/relations/family.md')
-  assert.equal(item.originalPath, 'relations/family.md')
-  assert.equal(item.kind, 'file')
-  assert.equal(typeof item.size, 'number')
-  assert.ok(item.size > 0)
   r = await h.post({ action: 'space' })
-  assert.equal(r.body.archiveCount, 1)
-  r = await h.post({ action: 'file-read', path: 'relations/family.md' })
-  assertError(r, 404, 'not_found')
-  r = await h.post({ action: 'search', query: '妹妹' })
   assert.equal(r.status, 200)
-  assert.deepEqual(r.body.results, [], 'archived files must not be searched')
+  assert.equal(r.body.enabled, false)
+  assert.ok(r.body.memory.totalChars > 0)
+  r = await h.post({ action: 'file-read', path: 'interests.md' })
+  assert.equal(r.status, 200)
+  assert.equal(r.body.file.content, INTERESTS_BODY)
+  r = await h.post({ action: 'search', query: '钢琴' })
+  assert.equal(r.status, 200)
+  assert.ok(r.body.results.length >= 2)
 
-  // restoreArchive result is returned as-is; the active file and search
-  // return and the archive is empty again.
-  r = await h.post({ action: 'archive-restore', path: item.path })
+  r = await h.post({ action: 'snapshot-list' })
   assert.equal(r.status, 200)
-  assertNoStore(r)
-  assert.equal(r.body.ok, true)
-  assert.equal(r.body.path, item.originalPath)
-  assert.equal(r.body.archivedPath, item.path)
-  r = await h.post({ action: 'archive-list' })
-  assert.deepEqual(r.body, { items: [] })
-  r = await h.post({ action: 'space' })
-  assert.equal(r.body.archiveCount, 0)
-  r = await h.post({ action: 'file-read', path: 'relations/family.md' })
+  assert.deepEqual(r.body, { ok: true, items: [manifest] })
+  r = await h.post({ action: 'snapshot-read', id: manifest.id, path: 'interests/music.md' })
   assert.equal(r.status, 200)
-  assert.equal(r.body.file.content, FAMILY_BODY)
-  r = await h.post({ action: 'search', query: '妹妹' })
+  assert.deepEqual(r.body, { ok: true, id: manifest.id, path: 'interests/music.md', content: MUSIC_BODY })
+  r = await h.post({ action: 'snapshot-restore', id: manifest.id, path: 'interests/music.md' })
   assert.equal(r.status, 200)
-  assert.ok(r.body.results.some(entry => entry.path === 'relations/family.md'))
+  assert.deepEqual(r.body, { ok: true, snapshotId: manifest.id, scope: 'file' })
+  r = await h.post({ action: 'snapshot-restore', id: manifest.id })
+  assert.equal(r.status, 200)
+  assert.deepEqual(r.body, { ok: true, snapshotId: manifest.id, scope: 'all' })
 
-  // Archive the file again, then recreate an active file at the same path.
-  // Restoring now conflicts without touching either file.
-  await writeOk(store, [{ action: 'delete', path: 'relations/family.md' }])
-  r = await h.post({ action: 'archive-list' })
-  assert.equal(r.body.items.length, 1)
-  const archived = r.body.items[0]
-  await writeOk(store, [{ action: 'create', path: 'relations/family.md', content: FAMILY_NEW_BODY }])
-  r = await h.post({ action: 'archive-restore', path: archived.path })
-  assertError(r, 409, 'conflict')
-  r = await h.post({ action: 'archive-list' })
-  assert.equal(r.body.items.length, 1)
-  assert.equal(r.body.items[0].path, archived.path)
-  r = await h.post({ action: 'file-read', path: 'relations/family.md' })
-  assert.equal(r.status, 200)
-  assert.equal(r.body.file.content, FAMILY_NEW_BODY)
-
-  // Restoring a missing archive path is 404 not_found.
-  r = await h.post({ action: 'archive-restore', path: '.archive/missing.md' })
-  assertError(r, 404, 'not_found')
-
-  // Permanent deletion returns the store result, removes the archive entry
-  // and leaves the active file alone. Repeating it is not_found.
-  r = await h.post({ action: 'archive-delete', path: archived.path })
-  assert.equal(r.status, 200)
-  assertNoStore(r)
-  assert.equal(r.body.ok, true)
-  assert.equal(r.body.path, archived.path)
-  r = await h.post({ action: 'archive-list' })
-  assert.deepEqual(r.body, { items: [] })
-  r = await h.post({ action: 'space' })
-  assert.equal(r.body.archiveCount, 0)
-  r = await h.post({ action: 'file-read', path: 'relations/family.md' })
-  assert.equal(r.status, 200)
-  assert.equal(r.body.file.content, FAMILY_NEW_BODY)
-  r = await h.post({ action: 'archive-delete', path: archived.path })
-  assertError(r, 404, 'not_found')
-  r = await h.post({ action: 'archive-restore', path: archived.path })
-  assertError(r, 404, 'not_found')
-
-  // Archive paths are store-validated: traversal, active paths and
-  // non-archive strings are rejected with a 400 contract code, not 500.
-  for (const path of ['../outside.md', '/etc/passwd', '.archive/../relations/family.md', 'relations/family.md', '.archive/', '']) {
-    const directRestore = await store.restoreArchive(path)
-    const directDelete = await store.removeArchive(path)
-    assert.equal(directRestore.ok, false, 'restore should reject ' + JSON.stringify(path))
-    assert.equal(directDelete.ok, false, 'remove should reject ' + JSON.stringify(path))
-    r = await h.post({ action: 'archive-restore', path })
-    assertError(r, 400, directRestore.error)
-    assert.ok(['invalid_path', 'not_found'].includes(r.body.error))
-    assert.ok(!r.text.includes('outside'))
-    assert.ok(!r.text.includes('passwd'))
-    r = await h.post({ action: 'archive-delete', path })
-    assertError(r, 400, directDelete.error)
-    assert.ok(['invalid_path', 'not_found'].includes(r.body.error))
+  calls.length = 0
+  const invalidIds = [
+    { action: 'snapshot-read', path: 'interests.md' },
+    { action: 'snapshot-read', id: '', path: 'interests.md' },
+    { action: 'snapshot-read', id: 123, path: 'interests.md' },
+    { action: 'snapshot-read', id: null, path: 'interests.md' },
+    { action: 'snapshot-read', id: [], path: 'interests.md' },
+    { action: 'snapshot-restore', path: 'interests.md' },
+    { action: 'snapshot-restore', id: '', path: 'interests.md' },
+    { action: 'snapshot-restore', id: 123, path: 'interests.md' },
+    { action: 'snapshot-restore', id: null, path: 'interests.md' },
+    { action: 'snapshot-restore', id: [], path: 'interests.md' },
+  ]
+  for (const body of invalidIds) {
+    r = await h.post(body)
+    assertError(r, 400, 'invalid_request')
   }
-  for (const action of ['archive-restore', 'archive-delete']) {
-    for (const path of [undefined, 123, null, ['x']]) {
-      const body = path === undefined ? { action } : { action, path }
-      r = await h.post(body)
-      assertError(r, 400, 'invalid_path')
-    }
+  const invalidPaths = [
+    { action: 'snapshot-read', id: manifest.id },
+    { action: 'snapshot-read', id: manifest.id, path: '' },
+    { action: 'snapshot-read', id: manifest.id, path: 123 },
+    { action: 'snapshot-read', id: manifest.id, path: null },
+    { action: 'snapshot-read', id: manifest.id, path: [] },
+    { action: 'snapshot-restore', id: manifest.id, path: '' },
+    { action: 'snapshot-restore', id: manifest.id, path: 123 },
+    { action: 'snapshot-restore', id: manifest.id, path: null },
+    { action: 'snapshot-restore', id: manifest.id, path: [] },
+    ...[
+      '../escape.md',
+      '/absolute.md',
+      'interests\\music.md',
+      'interests/.hidden.md',
+      'MEMORY.md',
+      'interests/music.txt',
+      'a'.repeat(LIMITS.path) + '.md',
+    ].flatMap(path => [
+      { action: 'snapshot-read', id: manifest.id, path },
+      { action: 'snapshot-restore', id: manifest.id, path },
+    ]),
+  ]
+  for (const body of invalidPaths) {
+    r = await h.post(body)
+    assertError(r, 400, 'invalid_path')
   }
+  assert.deepEqual(calls, [], 'invalid snapshot requests must not reach the store')
+
+  r = await h.post({ action: 'snapshot-read', id: 'missing', path: 'interests.md' })
+  assertError(r, 404, 'snapshot_not_found')
+  assert.ok(!r.text.includes('private'))
+  r = await h.post({ action: 'snapshot-read', id: manifest.id, path: 'missing.md' })
+  assertError(r, 404, 'snapshot_not_found')
+  r = await h.post({ action: 'snapshot-restore', id: 'missing' })
+  assertError(r, 404, 'snapshot_not_found')
+  r = await h.post({ action: 'snapshot-restore', id: manifest.id, path: 'missing.md' })
+  assertError(r, 404, 'snapshot_not_found')
+  assert.ok(!r.text.includes('private'))
+
+  for (const [body, code] of [
+    [{ action: 'snapshot-read', id: 'corrupt', path: 'interests.md' }, 'snapshot_corrupt'],
+    [{ action: 'snapshot-restore', id: 'capture-failed' }, 'capture_failed'],
+    [{ action: 'snapshot-restore', id: 'restore-failed' }, 'restore_failed'],
+  ]) {
+    r = await h.post(body)
+    assertError(r, 500, code)
+    assert.ok(!r.text.includes('private'))
+  }
+  clearFailure = true
+  r = await h.post({ action: 'clear' })
+  assertError(r, 500, 'clear_failed')
+  assert.ok(!r.text.includes('private'))
+  clearFailure = false
+
+  busy = true
+  r = await h.post({ action: 'snapshot-restore', id: manifest.id })
+  assertError(r, 409, 'busy')
+  assert.ok(!r.text.includes('private'))
+  r = await h.post({ action: 'clear' })
+  assertError(r, 409, 'busy')
+  assert.ok(!r.text.includes('private'))
+  busy = false
+  r = await h.post({ action: 'file-read', path: 'interests.md' })
+  assert.equal(r.status, 200)
+  assert.equal(r.body.file.content, INTERESTS_BODY)
+
+  r = await h.post({ action: 'clear' })
+  assert.equal(r.status, 200)
+  assert.deepEqual(r.body, { ok: true })
+  assert.equal(isMemoryEnabled(), false)
+  r = await h.post({ action: 'space' })
+  assert.equal(r.status, 200)
+  assert.equal(r.body.enabled, false)
+  assert.equal(r.body.memory.totalChars, 0)
+  r = await h.post({ action: 'snapshot-list' })
+  assert.deepEqual(r.body, { ok: true, items: [] })
+  r = await h.post({ action: 'file-read', path: 'interests.md' })
+  assert.equal(r.status, 200)
+  assert.equal(r.body.file.content.trim(), '')
 })
 
 test('on/off persist state.json while memory stays readable, and clear resets all nine topics but keeps the switch', async t => {
   const h = harness(t)
   const store = h.getStore()
   await seed(store)
-  await writeOk(store, [{ action: 'delete', path: 'relations/family.md' }])
   const stateFile = join(h.dataDir, 'state.json')
 
-  // Seeded, enabled, one archived item.
+  // Seeded and enabled.
   let r = await h.post({ action: 'space' })
   assert.equal(r.status, 200)
   assert.equal(r.body.enabled, true)
-  assert.equal(r.body.archiveCount, 1)
   assert.ok(r.body.memory.totalChars > 0)
   assert.equal(r.body.memory.roots.find(root => root.path === 'interests.md').name, INTERESTS_NAME)
 
@@ -681,7 +741,6 @@ test('on/off persist state.json while memory stays readable, and clear resets al
   r = await h.post({ action: 'space' })
   assert.equal(r.status, 200)
   assert.equal(r.body.enabled, false)
-  assert.equal(r.body.archiveCount, 1)
   assert.equal(r.body.memory.totalChars > 0, true)
   assert.equal(r.body.memory.roots.find(root => root.path === 'interests.md').name, INTERESTS_NAME)
   r = await h.post({ action: 'file-read', path: 'interests.md' })
@@ -690,14 +749,12 @@ test('on/off persist state.json while memory stays readable, and clear resets al
   r = await h.post({ action: 'search', query: '钢琴' })
   assert.equal(r.status, 200)
   assert.ok(r.body.results.length >= 2)
-  r = await h.post({ action: 'archive-list' })
-  assert.equal(r.body.items.length, 1)
   // off again is idempotent.
   r = await h.post({ action: 'off' })
   assert.equal(r.status, 200)
   assert.deepEqual(r.body, { enabled: false })
 
-  // clear while off: active content and archive are wiped, the switch stays
+  // clear while off: active content is wiped, the switch stays
   // off in state.json, and the nine empty templates + index are restored.
   r = await h.post({ action: 'clear' })
   assert.equal(r.status, 200)
@@ -708,7 +765,6 @@ test('on/off persist state.json while memory stays readable, and clear resets al
   r = await h.post({ action: 'space' })
   assert.equal(r.status, 200)
   assert.equal(r.body.enabled, false)
-  assert.equal(r.body.archiveCount, 0)
   assert.equal(r.body.memory.roots.length, 9)
   assert.deepEqual(r.body.memory.roots.map(root => root.path), TOPIC_FILES)
   assert.deepEqual(r.body.memory.roots.map(root => root.name), TOPIC_NAMES)
@@ -720,8 +776,6 @@ test('on/off persist state.json while memory stays readable, and clear resets al
     assert.ok(r.body.memory.index.includes(file))
     assert.ok(r.body.memory.index.includes(TOPIC_NAMES[i]))
   }
-  r = await h.post({ action: 'archive-list' })
-  assert.deepEqual(r.body, { items: [] })
   r = await h.post({ action: 'search', query: '钢琴' })
   assert.equal(r.status, 200)
   assert.deepEqual(r.body.results, [])
@@ -734,8 +788,6 @@ test('on/off persist state.json while memory stays readable, and clear resets al
   assert.equal(r.body.file.content.trim(), '')
   assert.equal(r.body.file.name, 'Interests and desires')
   assert.equal(r.body.file.description, DEFAULT_DESCRIPTION)
-  const archiveDir = join(h.memoryDir, '.archive')
-  if (existsSync(archiveDir)) assert.deepEqual(readdirSync(archiveDir), [])
 
   // on: persisted; only one upload of empty memory is there.
   r = await h.post({ action: 'on' })
@@ -746,7 +798,6 @@ test('on/off persist state.json while memory stays readable, and clear resets al
   assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')), { enabled: true })
   r = await h.post({ action: 'space' })
   assert.equal(r.body.enabled, true)
-  assert.equal(r.body.archiveCount, 0)
   assert.equal(r.body.memory.totalChars, 0)
   // on/off toggles back and forth correctly and on again is idempotent.
   r = await h.post({ action: 'on' })
@@ -844,9 +895,6 @@ test('activation storage failure only warns, still registers the route, and requ
     { action: 'space' },
     { action: 'file-read', path: 'interests.md' },
     { action: 'search', query: '钢琴' },
-    { action: 'archive-list' },
-    { action: 'archive-restore', path: '.archive/missing.md' },
-    { action: 'archive-delete', path: '.archive/missing.md' },
     { action: 'clear' },
     { action: 'on' },
     { action: 'off' },
@@ -870,7 +918,7 @@ test('old profile, evidence, activity and owner actions are invalid on the only 
   // with no legacy behaviour; the response has only the new space shape.
   let r = await h.post({ action: 'space' }, { 'x-explore-together-settings': '1', 'x-session-id': 'legacy-session' })
   assert.equal(r.status, 200)
-  assert.deepEqual(Object.keys(r.body).sort(), ['archiveCount', 'enabled', 'memory'])
+  assert.deepEqual(Object.keys(r.body).sort(), ['enabled', 'memory'])
   assert.equal('profile' in r.body, false)
   assert.equal('profiles' in r.body, false)
   assert.equal('bound' in r.body, false)
@@ -880,6 +928,7 @@ test('old profile, evidence, activity and owner actions are invalid on the only 
   const legacyActions = [
     'owner', 'create', 'rename', 'select', 'bind', 'list', 'profiles', 'current', 'memory-status',
     'space-search', 'memory-archive', 'memory-delete', 'evidence-delete', 'evidence', 'archive',
+    'archive-list', 'archive-restore', 'archive-delete',
     'organize', 'remember', 'write', 'recall', 'read', 'delete', 'restore', 'export', 'import', 'migrate',
     'settings', 'status',
   ]
@@ -894,7 +943,7 @@ test('old profile, evidence, activity and owner actions are invalid on the only 
   // memory, no session/profile binding and no per-profile response fields.
   r = await h.post({ action: 'space', sessionId: 'sess-abc', profileId: 7, owner: 'legacy' })
   assert.equal(r.status, 200)
-  assert.deepEqual(Object.keys(r.body).sort(), ['archiveCount', 'enabled', 'memory'])
+  assert.deepEqual(Object.keys(r.body).sort(), ['enabled', 'memory'])
   assert.equal(r.body.memory.roots.length, 9)
 
   // Only the memory store directory exists under the data root; no profile

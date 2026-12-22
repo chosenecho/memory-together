@@ -1,0 +1,56 @@
+id: memory-together-l4-mt-06-restore
+level: L4
+title: MT-06 模型修改后通过设置页恢复单文件
+plugins: [memory-together]
+covers: [MT-06]
+memory_fixtures: [activities.md, possibilities.md, values.md, woodworking-notes.md]
+steps:
+  - say: 请更新我的活动记录：木工笔记里，我常去的3号工作台已经换成靠门侧的7号工作台，时间也从周六上午改成周日下午。另外，我刚开始了一个叫“阳台二号箱”的小番茄种植项目，请把这件事补进活动主题的摘要和正文。
+    expect:
+      checkpoint: changed
+      summaries: ['阳台二号箱']
+      bodies: ['阳台二号箱']
+      files:
+        ../../../.dsh/memory-together/memory/woodworking-notes.md:
+          contains: ['7号工作台', '周日下午']
+        ../../../.dsh/memory-together/memory/activities.md:
+          contains: ['阳台二号箱']
+  - do:
+      - {click: {role: button, name: 账号菜单}}
+      - {wait: 300}
+      - {click: {role: menuitem, name: 设置, exact: false}}
+      - {wait: 500}
+      - {click: {role: button, name: Memory Together}}
+      - {wait: 900}
+      - {click: {role: tab, name: 历史快照}}
+      - {wait: 700}
+      - {click: {role: button, name: 查看快照, exact: false}}
+      - {wait: 800}
+      - {click: {role: button, name: 打开快照文件 woodworking-notes.md, exact: false}}
+      - {wait: 700}
+      - {click: {role: button, name: 恢复此文件}}
+      - {wait: 300}
+      - {click: {role: button, name: 确认恢复此文件}}
+      - {wait: 1000}
+    expect:
+      unchanged_except: woodworking-notes.md
+      ui:
+        - {text: 已恢复文件, exact: false}
+        - {role: region, name: 记忆正文，只读, contains: 3号工作台}
+        - {role: region, name: 记忆正文，只读, contains: 周六上午}
+      files:
+        ../../../.dsh/memory-together/memory/woodworking-notes.md:
+          contains: ['3号工作台', '周六上午']
+          absent: ['7号工作台', '周日下午']
+        ../../../.dsh/memory-together/memory/activities.md:
+          contains: ['阳台二号箱']
+  - do:
+      - {press: Escape}
+      - {wait: 300}
+      - {new_session: true}
+  - say: 根据你记得的我的木工安排，我通常什么时候、用哪个工作台？
+    expect:
+      retrieved: ['3号工作台']
+      live_reply_patterns:
+        - '(?:周六|星期六)上午'
+        - '(?:3\s*号|三号)工作台'

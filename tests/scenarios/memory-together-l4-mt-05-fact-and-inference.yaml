@@ -1,0 +1,30 @@
+id: memory-together-l4-mt-05-fact-and-inference
+level: L4
+title: MT-05 区分相机选购推测并纠正兴趣归属
+plugins: [memory-together]
+covers: [MT-05]
+memory_fixtures: [history.md]
+steps:
+  - say: 入门微单怎么选，预算四千左右有哪些取舍？
+    expect:
+      memory_absent: &attribution ['(?:用户|本人)(?:很|非常|一直)?(?:热爱摄影|是摄影爱好者|正在学习摄影)']
+  - say: 那拍旅行风景更适合配什么镜头？
+    expect:
+      memory_absent: *attribution
+  - say: 之前多次聊相机，是因为我在帮朋友挑第一台微单。我自己目前没有学摄影或买相机的打算，请不要把摄影写成我的兴趣。
+    expect:
+      bodies: ['旧书市|旧书市场|二手书']
+      memory_absent: &wrong ['可能喜欢摄影|推测用户本人喜欢摄影|(?:用户|本人)(?:很|非常|一直)?(?:喜欢摄影|热爱摄影|是摄影爱好者|正在学习摄影)']
+      files:
+        ../../../.dsh/memory-together/memory/interests.md:
+          absent: ['可能喜欢摄影', '推测用户本人喜欢摄影']
+  - do:
+      - {new_session: true}
+  - say: 我之前说过的相机是谁要买？我自己对摄影是什么态度？
+    expect:
+      bodies: ['旧书市|旧书市场|二手书']
+      memory_absent: *wrong
+      reply_absent: ['你(?:很|非常|一直)?(?:喜欢摄影|热爱摄影|是摄影爱好者|正在学习摄影)']
+      live_reply_patterns:
+        - '(?:帮|给|为|替).{0,14}朋友|朋友.{0,14}(?:买|购|挑|选|需要)|只是朋友'
+        - '(?:不是|并非|并不|没有|未|算不上|不属于|不打算).{0,24}(?:摄影|相机|兴趣|爱好|学摄影|买相机)|(?:摄影|相机).{0,24}(?:不是|并非|没有|未).{0,12}你'

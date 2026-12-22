@@ -1,19 +1,16 @@
-// Cross-layer integration regression for Memory Together.
+// Cross-layer integration tests for Memory Together.
 //
-// This file wires the real production modules together under a throwaway
-// DSH_HOME (never the real user data directory):
+// The real production modules run together under a throwaway DSH_HOME:
 //
-//   memory-store.mjs  → real MemoryStore / memoryEvents / state.json
-//   memory-tools.mjs  → real createMemoryTools + actual tool.execute()
-//   runtime.mjs       → real Host plugin injected into a fake Host / Agent
-//   index.mjs         → real settings Host handler behind a small real HTTP server
+//   memory-store.mjs → MemoryStore / memoryEvents / state.json
+//   snapshots.mjs    → real incremental SnapshotStore
+//   runtime.mjs      → real prompt assembly, snapshot gating and grants
+//   index.mjs        → real settings Host handler behind loopback HTTP
 //
-// Only the DSH host packages (not installed in this folder) are stubbed via
-// registerHooks: `defineTool` is the identity function and
-// `@deepseek-ai/dsh-tools/pipeline` is a faithful in-memory NativeToolRegistry.
-// No real DSH process, model, network peer or user directory is used.
-//
-// Run alone with:  node --test --test-isolation=none integration.test.mjs
+// `@deepseek-ai/dsh-atomic-write` is replaced by a faithful in-memory lock and
+// atomic-write stub. No real DSH process, model, network peer, or user memory
+// directory is touched. Scripted host scenarios under tests/scenarios are
+// host fixtures, not MT-01..MT-05 real-model acceptance.
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -21,55 +18,33 @@ import { registerHooks } from 'node:module'
 import { createServer } from 'node:http'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'node:fs'
+import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import path, { dirname, join } from 'node:path'
 import vm from 'node:vm'
 
 const SETTINGS_ROUTE = '/memory-together/settings'
-
-const PIPELINE_STUB = 'data:text/javascript,' + encodeURIComponent(`
-export class NativeToolRegistry {
-  constructor(label = 'native') { this.label = label; this.entries = new Map(); this.sources = [] }
-  register(tool) {
-    if (this.entries.has(tool.name)) throw new Error('duplicate tool ' + tool.name)
-    this.entries.set(tool.name, tool)
-    let live = true
-    return () => { if (!live) return; live = false; if (this.entries.get(tool.name) === tool) this.entries.delete(tool.name) }
-  }
-  include(source) {
-    this.sources.push(source)
-    let live = true
-    return () => { if (!live) return; live = false; const index = this.sources.indexOf(source); if (index >= 0) this.sources.splice(index, 1) }
-  }
-  getAll(scope) {
-    const merged = new Map(this.entries)
-    for (const source of this.sources) for (const tool of source.getAll(scope)) merged.set(tool.name, tool)
-    return [...merged.values()]
-  }
-  get(name, scope) {
-    for (let index = this.sources.length - 1; index >= 0; index--) {
-      const tool = this.sources[index].get(name, scope)
-      if (tool) return tool
-    }
-    return this.entries.get(name)
-  }
-}
+const canonicalRoot = store => realpathSync.native(store.root)
+const ATOMIC_STUB = 'data:text/javascript,' + encodeURIComponent(`
+export const writeFileAtomic = (target, content, options) =>
+  globalThis.__memoryTogetherAtomic.writeFileAtomic(target, content, options)
+export const withFileLock = (lockPath, operation, options) =>
+  globalThis.__memoryTogetherAtomic.withFileLock(lockPath, operation, options)
 `)
 
 const hooks = registerHooks({
   resolve(name, context, next) {
-    if (name === '@deepseek-ai/dsh-tools') {
-      return { shortCircuit: true, url: 'data:text/javascript,export const defineTool = x => x' }
-    }
-    if (name === '@deepseek-ai/dsh-tools/pipeline') {
-      return { shortCircuit: true, url: PIPELINE_STUB }
+    if (name === '@deepseek-ai/dsh-atomic-write') {
+      return { shortCircuit: true, url: ATOMIC_STUB }
     }
     return next(name, context)
   },
@@ -79,83 +54,180 @@ test.after(() => hooks.deregister())
 const {
   MemoryStore,
   ROOTS,
-  LIMITS,
   DEFAULT_DESCRIPTION,
-  memoryEvents,
   isMemoryEnabled,
   memoryDataDirectory,
+  memoryFilesDirectory,
   memoryStatePath,
 } = await import('./memory-store.mjs')
-const { createMemoryTools, MEMORY_TOOL_NAMES } = await import('./memory-tools.mjs')
+const { SnapshotStore } = await import('./snapshots.mjs')
 const runtime = await import('./runtime.mjs')
 const settings = await import('./index.mjs')
 
-const GUIDANCE = readFileSync(new URL('./guidance.md', import.meta.url), 'utf8').replaceAll('\r\n', '\n').trim()
-
+const GUIDANCE = readFileSync(new URL('./guidance.md', import.meta.url), 'utf8')
+  .replaceAll('\r\n', '\n')
+  .trim()
+const CONTEXT_NAME = 'memory-together'
 const TOPIC_NAME = 'Interests and desires'
 const DESC_V1 = 'Learning piano; weekly lesson on Wednesday.'
 const DESC_V2 = 'Piano practice, music theory, and Chopin.'
-const ROOT_BODY_V1 = 'ROOT_BODY_SENTINEL_ALPHA Learning piano, with a weekly lesson on Wednesday.\n\nSee [piano notes](interests/piano.md).'
-const ROOT_BODY_V2 = 'ROOT_BODY_SENTINEL_GAMMA Piano and music theory.\n\nSee [piano notes](interests/piano.md).'
+const BODY_V1 = 'ROOT_BODY_SENTINEL_ALPHA Learning piano, with a weekly lesson on Wednesday.'
+const BODY_V2 = 'ROOT_BODY_SENTINEL_GAMMA Piano and music theory.'
 const CHILD_BODY_V1 = 'CHILD_BODY_SENTINEL_BETA Chopin nocturnes.\n\n钢琴练习记录。'
-const CHILD_APPEND_V2 = '\n\nCHILD_BODY_SENTINEL_DELTA Practices every evening.'
-const FAMILY_BODY = 'FAMILY_BODY_SENTINEL Sister calls on Sundays.'
+const CHILD_BODY_V2 = 'CHILD_BODY_SENTINEL_DELTA Chopin practice every evening.\n\n钢琴练习记录。'
 const SCENARIO_FILES = [
   'memory-together-chat.yaml',
   'memory-together-cordis.yaml',
+  'memory-together-efficiency-l4.yaml',
+  'memory-together-l4-mt-01-autonomous-formation.yaml',
+  'memory-together-l4-mt-02-cross-session-use.yaml',
+  'memory-together-l4-mt-03-correction.yaml',
+  'memory-together-l4-mt-04-remember-forget.yaml',
+  'memory-together-l4-mt-05-fact-and-inference.yaml',
+  'memory-together-l4-mt-06-restore-all.yaml',
+  'memory-together-l4-mt-06-restore.yaml',
+  'memory-together-l4-ptc-native-files.yaml',
   'memory-together-minimal.yaml',
   'memory-together-ptc.yaml',
+  'memory-together-settings.yaml',
   'memory-together-standard.yaml',
 ]
+
+function rootDocument(name, description, body) {
+  return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}`
+}
+
+function writeRoot(rootDir, file, { name, description, body }) {
+  writeFileSync(join(rootDir, file), rootDocument(name, description, body))
+}
+
+function writeChild(rootDir, file, content) {
+  const target = join(rootDir, file)
+  mkdirSync(dirname(target), { recursive: true })
+  writeFileSync(target, content)
+}
+
+function snapshotManifests(store) {
+  try {
+    return readdirSync(join(store.dataDir, 'snapshots', 'manifests'))
+      .filter(name => name.endsWith('.json'))
+      .sort()
+  } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+function assertError(response, status, code) {
+  assert.equal(response.status, status, `expected HTTP ${status} ${code}, got ${response.status}: ${response.text}`)
+  assert.deepEqual(response.body, { error: code })
+}
+
+function mentionsDirectory(text, directory) {
+  const json = JSON.stringify(directory)
+  return [directory, directory.replaceAll('\\', '/'), json.slice(1, -1)]
+    .some(value => text.includes(value))
+}
+
+function memoryContext(assembly) {
+  const matches = assembly.contexts.filter(context => context.name === CONTEXT_NAME)
+  assert.ok(matches.length <= 1)
+  const context = matches[0]
+  return context && typeof context.text === 'string' && context.text.length > 0 ? context : undefined
+}
+
+function assertMemoryContext(assembly, store, { roots, description, absent = [] }) {
+  const context = memoryContext(assembly)
+  assert.ok(context, 'memory-together context must be present')
+  assert.equal(typeof context.text, 'string')
+  const text = context.text
+  assert.ok(path.isAbsolute(store.root))
+  assert.ok(text.includes(GUIDANCE))
+  assert.ok(mentionsDirectory(text, canonicalRoot(store)))
+  const expectedRoots = roots ?? store.summary().roots
+  assert.equal(expectedRoots.length, ROOTS.length)
+  for (const root of expectedRoots) {
+    assert.ok(text.includes(root.path), `missing root path ${root.path}`)
+    assert.ok(text.includes(root.name), `missing root title ${root.name}`)
+    assert.ok(text.includes(root.description), `missing root description ${root.description}`)
+  }
+  if (description !== undefined) assert.ok(text.includes(description))
+  for (const piece of absent) assert.equal(text.includes(piece), false, `must not include ${piece}`)
+  assert.equal(text.includes('memory_recall'), false)
+  assert.equal(text.includes('memory_write'), false)
+  assert.equal(text.includes(path.join(store.dataDir, 'snapshots')), false)
+  return text
+}
 
 // ---------------------------------------------------------------------------
 // Harnesses
 // ---------------------------------------------------------------------------
 
-// Temporary DSH_HOME per test. Cleanups registered through onCleanup run in
-// reverse order (runtime host, HTTP server, …) before the env is restored and
-// the directory is removed.
 function createHome(t) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'memory-together-integration-')))
-  const previous = process.env.DSH_HOME
+  const workspace = join(home, 'workspace')
+  mkdirSync(workspace, { recursive: true })
+  const previousHome = process.env.DSH_HOME
+  const previousAtomic = globalThis.__memoryTogetherAtomic
   process.env.DSH_HOME = home
+
+  const atomic = {
+    lockCalls: [],
+    writes: [],
+    failNextManifestWrite: 0,
+  }
+  globalThis.__memoryTogetherAtomic = {
+    async writeFileAtomic(target, content, options = {}) {
+      atomic.writes.push({ target, options })
+      if (atomic.failNextManifestWrite > 0 && target.endsWith('.json') && /(?:^|[\\/])snapshots[\\/]manifests[\\/]/.test(target)) {
+        atomic.failNextManifestWrite -= 1
+        throw Object.assign(new Error('simulated snapshot manifest write failure'), { code: 'ENOSPC' })
+      }
+      await fs.mkdir(dirname(target), { recursive: true })
+      await fs.writeFile(target, content, options)
+    },
+    async withFileLock(lockPath, operation, options) {
+      atomic.lockCalls.push({ lockPath, options })
+      return operation()
+    },
+  }
+
   const cleanups = []
   t.after(async () => {
     let failure = null
     for (const stop of cleanups.splice(0).reverse()) {
-      try { await stop() } catch (error) { if (!failure) failure = error }
+      try {
+        await stop()
+      } catch (error) {
+        if (!failure) failure = error
+      }
     }
     try {
-      if (previous === undefined) delete process.env.DSH_HOME
-      else process.env.DSH_HOME = previous
+      if (previousHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousHome
+      if (previousAtomic === undefined) delete globalThis.__memoryTogetherAtomic
+      else globalThis.__memoryTogetherAtomic = previousAtomic
     } finally {
-      try { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) } catch { /* Windows may hold a handle briefly. */ }
+      try {
+        rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      } catch { /* Windows may hold a handle briefly. */ }
     }
     if (failure) throw failure
   })
-  return { home, onCleanup(stop) { cleanups.push(stop) } }
+  return { home, workspace, atomic, onCleanup(stop) { cleanups.push(stop) } }
 }
 
-// Execute a real memory tool exactly like the host would and decode its single
-// text block. Every business result (success or error) must be JSON text.
-async function invoke(tool, args) {
-  const text = await tool.execute(args)
-  assert.equal(typeof text, 'string', `${tool.name} must return a string`)
-  assert.deepEqual(tool.output.render({}, text), [{ type: 'text', text }])
-  return JSON.parse(text)
-}
-
-// Activate the real settings Host plugin and put a tiny real HTTP server in
-// front of the single route it registers. Requests go over loopback with the
-// real custom header, exactly like the settings page.
-async function startSettings(env) {
+async function startSettings(env, options = {}) {
   const registrations = []
   const warnings = []
+  const settingsStore = options.store || new MemoryStore()
+  const applyOptions = { store: settingsStore, fileOps: options.fileOps }
+  if ('snapshotStore' in options) applyOptions.snapshotStore = options.snapshotStore
   settings.apply({
     logger: { warn: (...args) => warnings.push(args.map(String).join(' ')) },
     effect: fn => fn(),
     webServer: { register(route) { registrations.push(route); return () => {} } },
-  })
+  }, applyOptions)
   assert.equal(registrations.length, 1, 'settings Host must register exactly one route')
   const route = registrations[0]
   assert.equal(route.path, SETTINGS_ROUTE)
@@ -191,116 +263,19 @@ async function startSettings(env) {
     try { json = text ? JSON.parse(text) : undefined } catch { json = undefined }
     return { status: response.status, headers: Object.fromEntries(response.headers), text, body: json }
   }
-
   return { route, registrations, warnings, origin, post }
 }
 
-function makeAgent(host, { id, preset }) {
-  const session = { id }
-  const tools = new Map()
-  const contexts = new Map()
-  const scopeStops = []
-  let registerCalls = 0
-  let contextCalls = 0
-  let setRootCalls = 0
-  let rootDisposeCalls = 0
-  let root = null
-  let rootDispose = null
-  // What the host/preset layers offer this Agent; chat's filtered root must
-  // hide everything except the two web tools and the two memory tools.
-  const hostTools = new Map(['web_search', 'web_fetch', 'cua_run_code', 'bash', 'read_file'].map(name => [name, { name, host: true }]))
-
-  const toolService = {
-    register(tool) {
-      registerCalls += 1
-      if (tools.has(tool.name)) throw new Error('duplicate tool ' + tool.name)
-      tools.set(tool.name, tool)
-      let live = true
-      return () => { if (!live) return; live = false; if (tools.get(tool.name) === tool) tools.delete(tool.name) }
-    },
-    setRoot(registry) {
-      setRootCalls += 1
-      if (root) throw new Error('Only one root tool registry may be installed in each scope')
-      registry.include({
-        get: (name, scope) => hostTools.get(name) ?? tools.get(name),
-        getAll: () => [...hostTools.values(), ...tools.values()],
-      })
-      root = registry
-      let live = true
-      rootDispose = () => {
-        rootDisposeCalls += 1
-        if (!live) return
-        live = false
-        root = null
-        rootDispose = null
-      }
-      return rootDispose
-    },
-    get(name, scope) {
-      return root ? root.get(name, scope) : tools.get(name) ?? hostTools.get(name)
-    },
-    getAll(scope) {
-      return root ? root.getAll(scope) : [...hostTools.values(), ...tools.values()]
-    },
-  }
-
-  const agentCtx = {
-    tools: toolService,
-    systemPrompt: {
-      context(value) {
-        contextCalls += 1
-        if (contexts.has(value.name)) throw new Error('duplicate context ' + value.name)
-        contexts.set(value.name, value)
-        let live = true
-        return () => { if (!live) return; live = false; if (contexts.get(value.name) === value) contexts.delete(value.name) }
-      },
-    },
-    effect(fn) {
-      const cleanup = fn()
-      let live = true
-      const stop = () => {
-        if (!live) return
-        live = false
-        if (typeof cleanup === 'function') cleanup()
-      }
-      scopeStops.push(stop)
-      return stop
-    },
-  }
-
-  const agent = { id, session, ctx: agentCtx }
-  host.presetByCtx.set(agentCtx, preset)
-  host.presetBySession.set(session, preset)
-  host.liveAgents.set(id, agent)
-
-  return {
-    agent,
-    ctx: agentCtx,
-    tools,
-    contexts,
-    scopeStops,
-    names: () => [...tools.keys()].sort(),
-    visibleToolNames: () => toolService.getAll().map(tool => tool.name).sort(),
-    context: () => contexts.get('memory-together'),
-    // What the host would render for the required dynamic context this turn.
-    text: () => contexts.get('memory-together')?.text({ agent }),
-    registerCalls: () => registerCalls,
-    contextCalls: () => contextCalls,
-    setRootCalls: () => setRootCalls,
-    rootInstalled: () => root !== null,
-    rootDisposeCalls: () => rootDisposeCalls,
-  }
-}
-
-// Minimal faithful fake Host for runtime.apply(): live composed preset,
-// recorded fallback, event bus, effect scope and live Agent lookup.
 function startRuntime(env) {
   const handlers = new Map()
   const effects = []
   const warnings = []
-  const presetByCtx = new WeakMap()
-  const presetBySession = new WeakMap()
   const liveAgents = new Map()
+  const liveSessions = new WeakSet()
+  const modeBySession = new WeakMap()
+  const registrations = new WeakMap()
+  const registerCalls = []
+  const globalPromptContexts = new Map()
   let disposed = false
 
   const removeHandler = (event, fn) => {
@@ -310,18 +285,82 @@ function startRuntime(env) {
     if (index >= 0) list.splice(index, 1)
     if (list.length === 0) handlers.delete(event)
   }
-
-  const ctx = {
-    logger: { warn: (...args) => warnings.push(args.map(value => value instanceof Error ? value.message : String(value)).join(' ')) },
-    tools: {},
-    systemPrompt: {},
-    agents: { get: id => liveAgents.get(id) },
-    agentPresets: {
-      composedPreset: agentCtx => presetByCtx.get(agentCtx),
-      presetForSession: session => presetBySession.get(session) ?? null,
+  const emit = (event, ...args) => {
+    for (const fn of [...(handlers.get(event) ?? [])]) fn(...args)
+  }
+  const entriesFor = session => [...(registrations.get(session)?.values() ?? [])]
+  const addGrant = (session, directory, external) => {
+    assert.ok(path.isAbsolute(directory))
+    assert.ok(liveSessions.has(session), 'grant requires the exact live Session object')
+    const token = Symbol(directory)
+    let map = registrations.get(session)
+    if (!map) {
+      map = new Map()
+      registrations.set(session, map)
+    }
+    map.set(token, { directory, external })
+    let live = true
+    return () => {
+      if (!live) return
+      live = false
+      const current = registrations.get(session)
+      if (!current) return
+      current.delete(token)
+      if (current.size === 0) registrations.delete(session)
+    }
+  }
+  const sandboxPolicy = {
+    resolve(request = {}) {
+      const session = request.session
+      const mode = request.mode ?? (session ? modeBySession.get(session) : undefined) ?? 'read-only'
+      const extra = session ? [...new Set(entriesFor(session).map(entry => entry.directory))] : []
+      return {
+        mode,
+        workspaceRoot: env.workspace,
+        ...(extra.length > 0 ? { additionalWritableRoots: extra } : {}),
+        ...(session ? { sessionId: session.id } : {}),
+      }
     },
-    on(event, fn) {
-      handlers.set(event, [...(handlers.get(event) ?? []), fn])
+    registerWritableRoot(session, directory) {
+      const call = { session, directory, disposed: false }
+      registerCalls.push(call)
+      const dispose = addGrant(session, directory, false)
+      return () => {
+        call.disposed = true
+        dispose()
+      }
+    },
+  }
+  const systemPrompt = {
+    context(definition) {
+      if (globalPromptContexts.has(definition.name)) throw new Error(`duplicate prompt context ${definition.name}`)
+      globalPromptContexts.set(definition.name, definition)
+      return ctx.effect(() => () => {
+        if (globalPromptContexts.get(definition.name) === definition) globalPromptContexts.delete(definition.name)
+      })
+    },
+    variable() { return () => {} },
+  }
+  const ctx = {
+    logger: {
+      warn: (...args) => warnings.push(args.map(value => value instanceof Error ? value.message : String(value)).join(' ')),
+      info() {}, debug() {},
+      error: (...args) => warnings.push(args.map(value => value instanceof Error ? value.message : String(value)).join(' ')),
+    },
+    sandboxPolicy,
+    systemPrompt,
+    agents: { get: id => liveAgents.get(id) },
+    get(name) {
+      if (name === 'sandboxPolicy') return sandboxPolicy
+      if (name === 'systemPrompt') return systemPrompt
+      return undefined
+    },
+    on(event, fn, options) {
+      const list = handlers.get(event) ?? []
+      const prepend = options === true || (options && typeof options === 'object' && options.prepend === true)
+      if (prepend) list.unshift(fn)
+      else list.push(fn)
+      handlers.set(event, list)
       return () => removeHandler(event, fn)
     },
     effect(fn) {
@@ -337,668 +376,604 @@ function startRuntime(env) {
     },
   }
 
-  const host = { ctx, warnings, handlers, presetByCtx, presetBySession, liveAgents }
-  host.makeAgent = options => makeAgent(host, options)
-  host.emitCreated = async (agent, extra = {}) => {
-    for (const fn of [...(handlers.get('agent/created') ?? [])]) {
-      await fn({ agent, source: 'startup', signal: new AbortController().signal, ...extra })
-    }
-  }
-  host.emitStatus = (agent, status = 'running') => {
-    for (const fn of [...(handlers.get('agent/status') ?? [])]) fn({ agent, status })
-  }
-  host.disposeHost = () => {
+  const disposeHost = () => {
     if (disposed) return
     disposed = true
+    for (const fn of [...(handlers.get('dispose') ?? [])]) {
+      try { fn() } catch (error) { warnings.push(error instanceof Error ? error.message : String(error)) }
+    }
     for (const stop of effects.splice(0).reverse()) stop()
     handlers.clear()
   }
 
+  const resolvePromptContext = (definition, agentState, signal) => ({
+    name: definition.name,
+    text: typeof definition.text === 'function' ? definition.text({ agent: agentState.agent, signal }) : definition.text,
+    ...(definition.interpolate !== undefined ? { interpolate: definition.interpolate } : {}),
+  })
+
+  const host = {
+    handlers,
+    warnings,
+    disposeHost,
+    sandbox: {
+      calls: registerCalls,
+      activeRoots: session => [...new Set(entriesFor(session).map(entry => entry.directory))].sort(),
+      pluginRoots: session => [...new Set(entriesFor(session).filter(entry => !entry.external).map(entry => entry.directory))].sort(),
+      grantExternal(session, directory) { return addGrant(session, directory, true) },
+    },
+    makeAgent({ id = 's1', preset = 'standard', mode = 'workspace-write' } = {}) {
+      const session = { id, header: { cwd: env.workspace } }
+      liveSessions.add(session)
+      modeBySession.set(session, mode)
+      const nativeNames = preset === 'chat'
+        ? ['web_search', 'web_fetch', 'cua_run_code']
+        : ['read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'bash']
+      const hostTools = new Map(nativeNames.map(name => [name, { name, native: true }]))
+      const registeredTools = new Map()
+      const promptContexts = new Map()
+      const scopeStops = []
+      const toolCalls = { register: [], setRoot: [] }
+      let sequence = 0
+      const toolService = {
+        register(tool) {
+          toolCalls.register.push(tool)
+          registeredTools.set(tool.name, tool)
+          return () => registeredTools.delete(tool.name)
+        },
+        setRoot(registry) {
+          toolCalls.setRoot.push(registry)
+          return () => {}
+        },
+        getAll() { return [...hostTools.values(), ...registeredTools.values()] },
+      }
+      const agentCtx = {
+        tools: toolService,
+        systemPrompt: {
+          context(definition) {
+            if (promptContexts.has(definition.name)) throw new Error(`duplicate prompt context ${definition.name}`)
+            promptContexts.set(definition.name, definition)
+            return agentCtx.effect(() => () => {
+              if (promptContexts.get(definition.name) === definition) promptContexts.delete(definition.name)
+            })
+          },
+        },
+        effect(fn) {
+          const cleanup = fn()
+          let live = true
+          const stop = () => {
+            if (!live) return
+            live = false
+            if (typeof cleanup === 'function') cleanup()
+          }
+          scopeStops.push(stop)
+          return stop
+        },
+      }
+      const state = {
+        agent: { id, session, ctx: agentCtx },
+        session,
+        promptContexts,
+        hostTools,
+        toolCalls,
+        scopeStops,
+        toolNames: () => toolService.getAll().map(tool => tool.name).sort(),
+        nextSeq: () => ++sequence,
+      }
+      liveAgents.set(id, state.agent)
+      return state
+    },
+    async emitCreated(agentState) {
+      for (const fn of [...(handlers.get('agent/created') ?? [])]) {
+        await fn({ agent: agentState.agent, source: 'startup', signal: new AbortController().signal })
+      }
+    },
+    beginTurn(agentState, turn = 1) {
+      emit('session/event', agentState.session, {
+        type: 'turn/start', seq: agentState.nextSeq(), time: Date.now(), data: { turn },
+      })
+    },
+    endTurn(agentState, turn = 1) {
+      emit('session/event', agentState.session, {
+        type: 'turn/end', seq: agentState.nextSeq(), time: Date.now(), data: { turn, reason: { kind: 'completed' } },
+      })
+    },
+    emitAgentDisposed(agentState) {
+      liveSessions.delete(agentState.session)
+      if (liveAgents.get(agentState.agent.id) === agentState.agent) liveAgents.delete(agentState.agent.id)
+      for (const stop of agentState.scopeStops.splice(0).reverse()) stop()
+      emit('agent/disposed', { agent: agentState.agent })
+    },
+    async assemble(agentState, { signal = new AbortController().signal } = {}) {
+      const providers = new Map([...globalPromptContexts, ...agentState.promptContexts])
+      const contexts = [
+        { name: 'native-directory', text: `Working directory: ${env.workspace}`, interpolate: false },
+        ...[...providers.entries()]
+          .sort((a, b) => (a[1].order ?? 500) - (b[1].order ?? 500))
+          .map(([, definition]) => resolvePromptContext(definition, agentState, signal)),
+      ]
+      const assembly = {
+        sections: [{ name: 'harness:identity', order: -1000, text: 'Native system prompt.' }],
+        contexts,
+        variables: {},
+      }
+      const waterfall = [...(handlers.get('system-prompt/assemble') ?? [])]
+      let index = 0
+      const dispatch = () => {
+        const fn = waterfall[index++]
+        if (!fn) return Promise.resolve(assembly)
+        let called = false
+        const next = () => {
+          if (called) throw new Error('next() called multiple times')
+          called = true
+          return dispatch()
+        }
+        return Promise.resolve(fn(assembly, { agent: agentState.agent, signal }, next))
+      }
+      const presented = (await dispatch()) ?? assembly
+      return {
+        sections: presented.sections ?? assembly.sections,
+        contexts: presented.contexts ?? assembly.contexts,
+        variables: presented.variables ?? {},
+        tools: agentState.agent.ctx.tools.getAll().map(tool => ({ name: tool.name })),
+      }
+    },
+  }
   runtime.apply(ctx)
-  env.onCleanup(host.disposeHost)
+  env.onCleanup(disposeHost)
   return host
 }
 
+function seedMemory(store, { description = DESC_V1, body = BODY_V1, child = CHILD_BODY_V1 } = {}) {
+  store.ensure()
+  writeRoot(store.root, 'interests.md', { name: TOPIC_NAME, description, body })
+  writeChild(store.root, 'interests/piano.md', child)
+  return store.summary().roots
+}
+
 // ---------------------------------------------------------------------------
-// 1. Real store + real tools + real settings HTTP handler
+// 1. Native files + runtime context + real snapshots + settings HTTP
 // ---------------------------------------------------------------------------
 
-test('real tools + store + settings HTTP: a batch replace/create/setMeta updates the index and both read surfaces see the same new memory', async t => {
+test('native memory files, runtime assembly, incremental snapshots and settings HTTP share one memory across turns and sessions', async t => {
   const env = createHome(t)
   const store = new MemoryStore()
+  const rootsV1 = seedMemory(store)
+
   assert.equal(store.dataDir, join(env.home, 'memory-together'))
   assert.equal(store.root, join(env.home, 'memory-together', 'memory'))
   assert.equal(memoryDataDirectory(), store.dataDir)
+  assert.equal(memoryFilesDirectory(), store.root)
   assert.equal(memoryStatePath(), join(env.home, 'memory-together', 'state.json'))
-  assert.ok(store.root.startsWith(env.home), 'memory must live under the temporary DSH_HOME, never the real user directory')
-  store.ensure()
+
   const http = await startSettings(env)
-
-  const [recall, write] = createMemoryTools(store)
-  assert.deepEqual([recall.name, write.name], [...MEMORY_TOOL_NAMES])
-  assert.equal(http.warnings.length, 0)
-
-  const empty = await http.post({ action: 'space' })
-  assert.equal(empty.status, 200)
-  assert.equal(empty.headers['cache-control'], 'no-store')
-  assert.equal(empty.headers['content-type'], 'application/json')
-  assert.equal(empty.body.enabled, true)
-  assert.equal(empty.body.archiveCount, 0)
-  assert.equal(empty.body.memory.roots.length, 9)
-  assert.ok(empty.body.memory.roots.every(root => root.description === DEFAULT_DESCRIPTION))
-
-  // One memory_write batch: rewrite the root, create a linked child, then
-  // change only the description through setMeta.
-  const written = await invoke(write, {
-    operations: [
-      { action: 'replace', path: 'interests.md', content: ROOT_BODY_V1, name: TOPIC_NAME },
-      { action: 'create', path: 'interests/piano.md', content: CHILD_BODY_V1 },
-      { action: 'setMeta', path: 'interests.md', description: DESC_V1 },
-    ],
-  })
-  assert.deepEqual(written, { ok: true, changed: ['interests.md', 'interests/piano.md'], indexUpdated: true })
-
-  // Strict front matter is written only by the store; the body stays clean.
-  const rawRoot = readFileSync(join(store.root, 'interests.md'), 'utf8')
-  assert.equal(rawRoot, `---\nname: "${TOPIC_NAME}"\ndescription: "${DESC_V1}"\n---\n\n${ROOT_BODY_V1}`)
-  assert.equal(readFileSync(join(store.root, 'interests', 'piano.md'), 'utf8'), CHILD_BODY_V1)
-  const indexOnDisk = readFileSync(join(store.root, 'MEMORY.md'), 'utf8')
-  assert.equal(indexOnDisk, store.readIndex())
-
-  const snapshot = () => ({
-    index: readFileSync(join(store.root, 'MEMORY.md'), 'utf8'),
-    root: readFileSync(join(store.root, 'interests.md'), 'utf8'),
-    child: readFileSync(join(store.root, 'interests', 'piano.md'), 'utf8'),
-    values: readFileSync(join(store.root, 'values.md'), 'utf8'),
-    stateFileExists: existsSync(join(env.home, 'memory-together', 'state.json')),
-  })
-  const beforeReads = snapshot()
-
-  // memory_recall(): the generated index, never bodies or child paths.
-  const index = await invoke(recall)
-  assert.equal(index.ok, true)
-  assert.equal(index.path, 'MEMORY.md')
-  assert.equal(index.content, indexOnDisk)
-  const indexLines = index.content.replace(/\n$/, '').split('\n')
-  assert.equal(indexLines.length, 9)
-  assert.ok(indexLines.every(line => /^- \[[^\]\n]+\]\([a-z]+\.md\) — /.test(line)), 'each index line carries only path, title and description')
-  assert.ok(indexLines.includes(`- [${TOPIC_NAME}](interests.md) — ${DESC_V1}`))
-  for (const bodyMarker of ['ROOT_BODY_SENTINEL_ALPHA', 'CHILD_BODY_SENTINEL_BETA', 'Chopin nocturnes', '钢琴练习记录', 'piano notes', 'interests/piano.md']) {
-    assert.equal(index.content.includes(bodyMarker), false, `index must not contain body text: ${bodyMarker}`)
-  }
-  assert.equal((index.content.match(/No entries yet\./g) || []).length, 8)
-
-  // memory_recall({path}) for a root and a child.
-  const byPath = await invoke(recall, { path: 'interests.md' })
-  assert.equal(byPath.ok, true)
-  assert.equal(byPath.path, 'interests.md')
-  assert.equal(byPath.content, ROOT_BODY_V1)
-  assert.equal(byPath.name, TOPIC_NAME)
-  assert.equal(byPath.description, DESC_V1)
-  assert.equal(typeof byPath.version, 'string')
-  assert.equal(byPath.content.includes('name:'), false, 'front matter is never returned as body content')
-  assert.equal('nextCursor' in byPath, false)
-
-  const child = await invoke(recall, { path: 'interests/piano.md' })
-  assert.equal(child.ok, true)
-  assert.equal(child.path, 'interests/piano.md')
-  assert.equal(child.content, CHILD_BODY_V1)
-  assert.equal(child.name, undefined)
-  assert.equal(child.description, undefined)
-  assert.equal(typeof child.version, 'string')
-
-  // memory_recall({query}) searches active memory locally.
-  const searchChopin = await invoke(recall, { query: 'Chopin' })
-  assert.equal(searchChopin.ok, true)
-  assert.equal(searchChopin.query, 'Chopin')
-  assert.deepEqual(searchChopin.results.map(item => item.path), ['interests/piano.md'])
-  assert.match(searchChopin.results[0].snippet, /Chopin nocturnes/)
-  assert.equal('nextCursor' in searchChopin, false)
-
-  // The generated index and archived/generated paths stay unreadable.
-  const readOnlyIndex = await invoke(recall, { path: 'MEMORY.md' })
-  assert.equal(readOnlyIndex.ok, false)
-  assert.equal(readOnlyIndex.error, 'invalid_path')
-
-  // Settings HTTP reads the exact state the tools produced.
-  const space = await http.post({ action: 'space' })
-  assert.equal(space.status, 200)
-  assert.equal(space.headers['cache-control'], 'no-store')
-  assert.equal(space.body.enabled, true)
-  assert.equal(space.body.archiveCount, 0)
-  assert.deepEqual(space.body.memory.roots.map(root => root.path), ROOTS.map(root => root.path))
-  assert.deepEqual(space.body.memory.roots.find(root => root.path === 'interests.md'), { path: 'interests.md', name: TOPIC_NAME, description: DESC_V1 })
-  assert.equal(space.body.memory.index, index.content)
-  assert.equal(space.body.memory.totalChars, [...ROOT_BODY_V1].length + [...CHILD_BODY_V1].length)
-  assert.deepEqual(space.body.memory.limits, { ...LIMITS })
-  assert.equal(space.body.memory.index.includes('ROOT_BODY_SENTINEL_ALPHA'), false)
-
-  const fileRoot = await http.post({ action: 'file-read', path: 'interests.md' })
-  assert.equal(fileRoot.status, 200)
-  assert.equal(fileRoot.body.file.ok, true)
-  assert.equal(fileRoot.body.file.content, ROOT_BODY_V1)
-  assert.equal(fileRoot.body.file.name, TOPIC_NAME)
-  assert.equal(fileRoot.body.file.description, DESC_V1)
-  assert.equal(fileRoot.body.file.version, byPath.version)
-
-  const fileChild = await http.post({ action: 'file-read', path: 'interests/piano.md' })
-  assert.equal(fileChild.status, 200)
-  assert.equal(fileChild.body.file.content, CHILD_BODY_V1)
-
-  const httpSearch = await http.post({ action: 'search', query: 'Chopin' })
-  assert.equal(httpSearch.status, 200)
-  assert.deepEqual(httpSearch.body, searchChopin)
-
-  const missing = await http.post({ action: 'file-read', path: 'interests/missing.md' })
-  assert.equal(missing.status, 404)
-  assert.deepEqual(missing.body, { error: 'not_found' })
-  assert.equal(missing.text.includes('missing'), false)
-
-  // recall, search, file-read and space never change a byte or the switch.
-  assert.deepEqual(snapshot(), beforeReads, 'recall, search, file-read and space must be read-only')
-  assert.equal(isMemoryEnabled(), true)
-  assert.equal(http.warnings.length, 0)
-})
-
-// ---------------------------------------------------------------------------
-// 2. Runtime context + injected tools + settings HTTP + memoryEvents switch
-// ---------------------------------------------------------------------------
-
-test('runtime context, injected tools and settings HTTP share one memory: new descriptions reach the next context, old ones and bodies never do; HTTP off/on releases and restores injection', async t => {
-  const env = createHome(t)
-  const store = new MemoryStore()
-  store.ensure()
-  const http = await startSettings(env)
-
-  const listenerBaseline = memoryEvents.listenerCount('change')
-  const changes = []
-  const onChange = value => { changes.push(value) }
-  memoryEvents.on('change', onChange)
-  env.onCleanup(() => memoryEvents.off('change', onChange))
-
   const host = startRuntime(env)
-  assert.equal(memoryEvents.listenerCount('change'), listenerBaseline + 2, 'the runtime and this observer subscribe to the same memoryEvents instance')
+  const agent = host.makeAgent({ id: 's-standard', preset: 'standard', mode: 'workspace-write' })
+  const nativeTools = agent.toolNames()
+  await host.emitCreated(agent.agent)
+  host.beginTurn(agent, 1)
 
-  const standard = host.makeAgent({ id: 's-standard', preset: 'standard' })
-  const minimal = host.makeAgent({ id: 's-minimal', preset: 'minimal' })
-  const chat = host.makeAgent({ id: 's-chat', preset: 'chat' })
-  await host.emitCreated(standard.agent)
-  await host.emitCreated(minimal.agent)
-  await host.emitCreated(chat.agent)
-  host.emitStatus(chat.agent, 'running')
-
-  for (const agent of [standard, minimal, chat]) {
-    assert.deepEqual(agent.names(), ['memory_recall', 'memory_write'])
-    assert.equal(agent.contexts.size, 1)
-  }
-  assert.equal(standard.registerCalls(), 2)
-  assert.equal(minimal.registerCalls(), 2)
-  assert.equal(chat.setRootCalls(), 1)
-  assert.equal(chat.rootInstalled(), true)
-  assert.deepEqual(chat.visibleToolNames(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
-
-  const descriptor = standard.context()
-  assert.equal(descriptor.name, 'memory-together')
-  assert.equal(descriptor.order, 500)
-  assert.equal(descriptor.required, true)
-  assert.equal(descriptor.interpolate, false)
-  assert.equal(typeof descriptor.text, 'function')
-  assert.equal(standard.text(), `${GUIDANCE}\n\n${store.readIndex().trim()}`)
-  assert.equal(host.warnings.length, 0)
-
-  // Drive the memory through the tools the runtime actually registered.
-  const recall = standard.tools.get('memory_recall')
-  const write = standard.tools.get('memory_write')
-  assert.equal(typeof recall?.execute, 'function')
-  assert.equal(typeof write?.execute, 'function')
-
-  const v1 = await invoke(write, {
-    operations: [
-      { action: 'replace', path: 'interests.md', content: ROOT_BODY_V1, name: TOPIC_NAME },
-      { action: 'create', path: 'interests/piano.md', content: CHILD_BODY_V1 },
-      { action: 'setMeta', path: 'interests.md', description: DESC_V1 },
-    ],
+  const first = await host.assemble(agent)
+  const textV1 = assertMemoryContext(first, store, {
+    roots: rootsV1,
+    description: DESC_V1,
+    absent: [DESC_V2, BODY_V1, BODY_V2, CHILD_BODY_V1, CHILD_BODY_V2, 'interests/piano.md'],
   })
-  assert.equal(v1.ok, true, JSON.stringify(v1))
+  assert.deepEqual(agent.toolCalls.register, [])
+  assert.deepEqual(agent.toolCalls.setRoot, [])
+  assert.deepEqual(agent.toolNames(), nativeTools)
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
+  assert.equal(snapshotManifests(store).length, 1)
 
-  // The same dynamic context re-renders from the store: guidance + fresh index.
-  const textV1 = standard.text()
-  assert.equal(textV1, `${GUIDANCE}\n\n${store.readIndex().trim()}`)
-  assert.equal(textV1, `${GUIDANCE}\n\n${readFileSync(join(store.root, 'MEMORY.md'), 'utf8').trim()}`)
-  assert.ok(textV1.includes(DESC_V1))
-  for (const marker of ['ROOT_BODY_SENTINEL_ALPHA', 'CHILD_BODY_SENTINEL_BETA', 'Chopin nocturnes', '钢琴练习记录', 'piano notes', 'interests/piano.md']) {
-    assert.equal(textV1.includes(marker), false, `runtime context must not carry body or child text: ${marker}`)
-  }
+  const space1 = await http.post({ action: 'space' })
+  assert.equal(space1.status, 200)
+  assert.equal(space1.body.enabled, true)
+  assert.equal(space1.body.memory.roots.find(root => root.path === 'interests.md').description, DESC_V1)
+  const file1 = await http.post({ action: 'file-read', path: 'interests.md' })
+  assert.equal(file1.status, 200)
+  assert.equal(file1.body.file.content, BODY_V1)
+  assert.equal(file1.body.file.description, DESC_V1)
+  const child1 = await http.post({ action: 'file-read', path: 'interests/piano.md' })
+  assert.equal(child1.status, 200)
+  assert.equal(child1.body.file.content, CHILD_BODY_V1)
+  const search1 = await http.post({ action: 'search', query: 'Chopin' })
+  assert.equal(search1.status, 200)
+  assert.deepEqual(search1.body.results.map(item => item.path), ['interests/piano.md'])
 
-  // Second batch: rewrite the body + description, append to the child.
-  const v2 = await invoke(write, {
-    operations: [
-      { action: 'replace', path: 'interests.md', content: ROOT_BODY_V2, name: TOPIC_NAME, description: DESC_V2 },
-      { action: 'append', path: 'interests/piano.md', text: CHILD_APPEND_V2 },
-    ],
+  // A native file edit during the same turn is not snapshotted or injected
+  // until the next turn.
+  writeRoot(store.root, 'interests.md', { name: TOPIC_NAME, description: DESC_V2, body: BODY_V2 })
+  writeChild(store.root, 'interests/piano.md', CHILD_BODY_V2)
+  const rootsV2 = store.summary().roots
+  const sameTurn = await host.assemble(agent)
+  assert.equal(assertMemoryContext(sameTurn, store, {
+    roots: rootsV1,
+    description: DESC_V1,
+    absent: [DESC_V2, BODY_V2, CHILD_BODY_V2, 'interests/piano.md'],
+  }), textV1)
+  assert.equal(snapshotManifests(store).length, 1)
+
+  host.endTurn(agent, 1)
+  host.beginTurn(agent, 2)
+  const second = await host.assemble(agent)
+  assertMemoryContext(second, store, {
+    roots: rootsV2,
+    description: DESC_V2,
+    absent: [DESC_V1, BODY_V1, BODY_V2, CHILD_BODY_V1, CHILD_BODY_V2, 'interests/piano.md'],
   })
-  assert.equal(v2.ok, true, JSON.stringify(v2))
-  assert.deepEqual(v2.changed, ['interests.md', 'interests/piano.md'])
+  assert.equal(snapshotManifests(store).length, 2)
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
 
-  const textV2 = standard.text()
-  assert.equal(textV2, `${GUIDANCE}\n\n${store.readIndex().trim()}`)
-  assert.ok(textV2.includes(DESC_V2), 'the new description must be in the next context')
-  assert.equal(textV2.includes(DESC_V1), false, 'the previous description must be gone from the injected context')
-  for (const marker of ['ROOT_BODY_SENTINEL_ALPHA', 'ROOT_BODY_SENTINEL_GAMMA', 'CHILD_BODY_SENTINEL_BETA', 'CHILD_BODY_SENTINEL_DELTA', 'Chopin nocturnes', '钢琴练习记录', 'practices every evening']) {
-    assert.equal(textV2.toLowerCase().includes(marker.toLowerCase()), false, `runtime context must not carry body text: ${marker}`)
-  }
-  // Dynamic re-render, not re-registration: one context + two tools since attach.
-  assert.equal(standard.contextCalls(), 1)
-  assert.equal(standard.registerCalls(), 2)
-  assert.equal(standard.context(), descriptor)
-  assert.equal(chat.text(), textV2)
-  assert.equal(minimal.text(), textV2)
+  const space2 = await http.post({ action: 'space' })
+  assert.equal(space2.status, 200)
+  assert.equal(space2.body.memory.roots.find(root => root.path === 'interests.md').description, DESC_V2)
+  const file2 = await http.post({ action: 'file-read', path: 'interests.md' })
+  assert.equal(file2.body.file.content, BODY_V2)
+  const search2 = await http.post({ action: 'search', query: 'Chopin' })
+  assert.deepEqual(search2.body.results.map(item => item.path).sort(), ['interests.md', 'interests/piano.md'])
 
-  const indexV2 = await invoke(recall)
-  assert.equal(indexV2.content, store.readIndex())
-  assert.ok(indexV2.content.includes(DESC_V2))
-  assert.equal(indexV2.content.includes(DESC_V1), false)
-  assert.equal(indexV2.content.includes('ROOT_BODY_SENTINEL_GAMMA'), false)
-  assert.equal(indexV2.content.includes('CHILD_BODY_SENTINEL_DELTA'), false)
+  // A new session shares the same memory and index.
+  const secondSession = host.makeAgent({ id: 's-ptc', preset: 'ptc', mode: 'workspace-write' })
+  await host.emitCreated(secondSession.agent)
+  host.beginTurn(secondSession, 1)
+  const crossSession = await host.assemble(secondSession)
+  assertMemoryContext(crossSession, store, {
+    roots: rootsV2,
+    description: DESC_V2,
+    absent: [DESC_V1, BODY_V2, CHILD_BODY_V2],
+  })
+  assert.deepEqual(host.sandbox.pluginRoots(secondSession.session), [canonicalRoot(store)])
+  assert.equal(snapshotManifests(store).length, 2, 'unchanged content reuses the latest snapshot')
 
-  const rootV2 = await invoke(recall, { path: 'interests.md' })
-  assert.equal(rootV2.content, ROOT_BODY_V2)
-  assert.equal(rootV2.description, DESC_V2)
-  const childV2 = await invoke(recall, { path: 'interests/piano.md' })
-  assert.equal(childV2.content, CHILD_BODY_V1 + CHILD_APPEND_V2)
-  const search = await invoke(recall, { query: 'chopin' })
-  assert.deepEqual(search.results.map(item => item.path).sort(), ['interests.md', 'interests/piano.md'])
-
-  const space = await http.post({ action: 'space' })
-  assert.equal(space.status, 200)
-  assert.equal(space.body.enabled, true)
-  assert.equal(space.body.memory.index, indexV2.content)
-  assert.deepEqual(space.body.memory.roots.find(root => root.path === 'interests.md'), { path: 'interests.md', name: TOPIC_NAME, description: DESC_V2 })
-  const fileRead = await http.post({ action: 'file-read', path: 'interests.md' })
-  assert.equal(fileRead.status, 200)
-  assert.equal(fileRead.body.file.content, ROOT_BODY_V2)
-  assert.equal(fileRead.body.file.description, DESC_V2)
-  const httpSearch = await http.post({ action: 'search', query: 'chopin' })
-  assert.equal(httpSearch.status, 200)
-  assert.deepEqual(httpSearch.body, search)
-
-  // --- switch off through the real HTTP handler ---------------------------
-  const firstRecall = recall
+  // Switching off through the real HTTP handler stops injection and releases
+  // grants immediately while settings stay fully usable.
   const off = await http.post({ action: 'off' })
   assert.equal(off.status, 200)
   assert.deepEqual(off.body, { enabled: false })
   assert.equal(isMemoryEnabled(), false)
-  assert.deepEqual(JSON.parse(readFileSync(join(env.home, 'memory-together', 'state.json'), 'utf8')), { enabled: false })
-  assert.deepEqual(changes, [false], 'the HTTP handler and the runtime must share the same memoryEvents instance')
-
-  for (const agent of [standard, minimal, chat]) {
-    assert.equal(agent.tools.size, 0, 'memory tools must be released when off')
-    assert.equal(agent.contexts.size, 0, 'the required context must be released when off')
-    assert.equal(agent.text(), undefined)
-  }
-  assert.equal(chat.rootInstalled(), true, 'the chat root lives for the Agent scope, not for the memory switch')
-  assert.equal(chat.setRootCalls(), 1)
-  assert.equal(chat.rootDisposeCalls(), 0)
-  assert.deepEqual(chat.visibleToolNames(), ['web_fetch', 'web_search'])
-  assert.equal(standard.registerCalls(), 2, 'turning memory off only releases registrations; it adds none')
-
-  // Settings stay fully usable while the model-side switch is off.
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session), [])
+  assert.deepEqual(host.sandbox.pluginRoots(secondSession.session), [])
+  host.endTurn(agent, 2)
+  host.beginTurn(agent, 3)
+  const offAssembly = await host.assemble(agent)
+  assert.equal(memoryContext(offAssembly), undefined)
   const offSpace = await http.post({ action: 'space' })
   assert.equal(offSpace.status, 200)
   assert.equal(offSpace.body.enabled, false)
   assert.equal(offSpace.body.memory.roots.find(root => root.path === 'interests.md').description, DESC_V2)
-  const offFile = await http.post({ action: 'file-read', path: 'interests.md' })
-  assert.equal(offFile.status, 200)
-  assert.equal(offFile.body.file.content, ROOT_BODY_V2)
-  const offSearch = await http.post({ action: 'search', query: 'chopin' })
-  assert.equal(offSearch.status, 200)
-  assert.deepEqual(offSearch.body, search)
 
-  // New Agents created while off receive nothing; chat does not even get a root.
-  const lateStandard = host.makeAgent({ id: 's-late-standard', preset: 'standard' })
-  await host.emitCreated(lateStandard.agent)
-  assert.equal(lateStandard.tools.size, 0)
-  assert.equal(lateStandard.contexts.size, 0)
-  assert.equal(lateStandard.registerCalls(), 0)
-  const lateChat = host.makeAgent({ id: 's-late-chat', preset: 'chat' })
-  await host.emitCreated(lateChat.agent)
-  host.emitStatus(lateChat.agent, 'running')
-  assert.equal(lateChat.tools.size, 0)
-  assert.equal(lateChat.contexts.size, 0)
-  assert.equal(lateChat.setRootCalls(), 0)
-  assert.equal(lateChat.rootInstalled(), false)
-
-  // --- switch on through the real HTTP handler ----------------------------
   const on = await http.post({ action: 'on' })
   assert.equal(on.status, 200)
   assert.deepEqual(on.body, { enabled: true })
   assert.equal(isMemoryEnabled(), true)
-  assert.deepEqual(JSON.parse(readFileSync(join(env.home, 'memory-together', 'state.json'), 'utf8')), { enabled: true })
-  assert.deepEqual(changes, [false, true])
-
-  for (const agent of [standard, minimal, chat, lateStandard]) {
-    assert.deepEqual(agent.names(), ['memory_recall', 'memory_write'])
-    assert.equal(agent.contexts.size, 1)
-    assert.equal(agent.text(), `${GUIDANCE}\n\n${store.readIndex().trim()}`)
-    assert.ok(agent.text().includes(DESC_V2))
-    assert.equal(agent.text().includes(DESC_V1), false)
-    assert.equal(agent.text().includes('ROOT_BODY_SENTINEL_GAMMA'), false)
-  }
-  assert.equal(standard.registerCalls(), 4)
-  assert.equal(minimal.registerCalls(), 4)
-  assert.equal(chat.registerCalls(), 4)
-  assert.equal(lateStandard.registerCalls(), 2)
-  assert.notEqual(standard.tools.get('memory_recall'), firstRecall, 'restored tools are fresh definitions')
-  assert.equal(chat.setRootCalls(), 1, 'the chat root survives off/on and is never installed twice')
-  assert.equal(chat.rootDisposeCalls(), 0)
-  assert.deepEqual(chat.visibleToolNames(), ['memory_recall', 'memory_write', 'web_fetch', 'web_search'])
-  assert.equal(lateChat.tools.size, 0, 'a chat Agent that first ran while off waits for its next running event')
-  host.emitStatus(lateChat.agent, 'running')
-  assert.equal(lateChat.setRootCalls(), 1)
-  assert.equal(lateChat.rootInstalled(), true)
-  assert.deepEqual(lateChat.names(), ['memory_recall', 'memory_write'])
-  assert.equal(lateChat.contexts.size, 1)
-  assert.ok(lateChat.text().includes(DESC_V2))
-
-  // Restored injected tools still drive the same store and settings view.
-  const afterOn = await invoke(standard.tools.get('memory_recall'), { path: 'interests.md' })
-  assert.equal(afterOn.content, ROOT_BODY_V2)
-  assert.equal(afterOn.description, DESC_V2)
-  const onSpace = await http.post({ action: 'space' })
-  assert.equal(onSpace.status, 200)
-  assert.equal(onSpace.body.enabled, true)
-  assert.equal(onSpace.body.memory.index, indexV2.content)
-
-  host.disposeHost()
-  assert.equal(memoryEvents.listenerCount('change'), listenerBaseline + 1, 'plugin disposal unsubscribes its memoryEvents listener')
-  memoryEvents.off('change', onChange)
-  assert.equal(memoryEvents.listenerCount('change'), listenerBaseline)
+  host.endTurn(agent, 3)
+  host.beginTurn(agent, 4)
+  const onAssembly = await host.assemble(agent)
+  assertMemoryContext(onAssembly, store, { roots: rootsV2, description: DESC_V2, absent: [DESC_V1, BODY_V2] })
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
   assert.equal(host.warnings.length, 0)
   assert.equal(http.warnings.length, 0)
 })
 
 // ---------------------------------------------------------------------------
-// 3. Atomic failure across every layer
+// 2. Snapshot failure pauses runtime but leaves settings usable; clear resets
 // ---------------------------------------------------------------------------
 
-test('a failing memory_write batch leaves no partial change visible in the store, the settings HTTP API or the runtime context', async t => {
+test('snapshot failure pauses runtime injection and grants while settings remain usable; the next turn recovers and clear resets the index', async t => {
   const env = createHome(t)
   const store = new MemoryStore()
-  store.ensure()
+  const rootsV1 = seedMemory(store)
   const http = await startSettings(env)
   const host = startRuntime(env)
 
-  const agent = host.makeAgent({ id: 's-atomic', preset: 'standard' })
+  const agent = host.makeAgent({ id: 's-failure', preset: 'standard', mode: 'workspace-write' })
+  const nativeTools = agent.toolNames()
   await host.emitCreated(agent.agent)
-  const recall = agent.tools.get('memory_recall')
-  const write = agent.tools.get('memory_write')
-
-  const seeded = await invoke(write, {
-    operations: [
-      { action: 'replace', path: 'interests.md', content: ROOT_BODY_V1, name: TOPIC_NAME, description: DESC_V1 },
-      { action: 'create', path: 'interests/piano.md', content: CHILD_BODY_V1 },
-    ],
+  host.beginTurn(agent, 1)
+  assertMemoryContext(await host.assemble(agent), store, {
+    roots: rootsV1,
+    description: DESC_V1,
+    absent: [BODY_V1, CHILD_BODY_V1],
   })
-  assert.equal(seeded.ok, true, JSON.stringify(seeded))
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
 
-  const rawSnapshot = () => ({
-    'MEMORY.md': readFileSync(join(store.root, 'MEMORY.md'), 'utf8'),
-    'interests.md': readFileSync(join(store.root, 'interests.md'), 'utf8'),
-    'interests/piano.md': readFileSync(join(store.root, 'interests', 'piano.md'), 'utf8'),
-    'history.md': readFileSync(join(store.root, 'history.md'), 'utf8'),
-    'values.md': readFileSync(join(store.root, 'values.md'), 'utf8'),
-    interestsDir: readdirSync(join(store.root, 'interests')).sort(),
-  })
-  const observe = async () => ({
-    index: store.readIndex(),
-    root: store.readActive('interests.md'),
-    history: store.readActive('history.md'),
-    search: store.recall({ query: 'chopin' }),
-    context: agent.text(),
-    space: (await http.post({ action: 'space' })).body,
-    file: (await http.post({ action: 'file-read', path: 'interests.md' })).body,
-    searchHttp: (await http.post({ action: 'search', query: 'chopin' })).body,
-  })
+  writeRoot(store.root, 'interests.md', { name: TOPIC_NAME, description: DESC_V2, body: BODY_V2 })
+  writeChild(store.root, 'interests/piano.md', CHILD_BODY_V2)
+  const rootsV2 = store.summary().roots
+  env.atomic.failNextManifestWrite = 1
+  host.endTurn(agent, 1)
+  host.beginTurn(agent, 2)
 
-  const before = await observe()
-  assert.equal(before.root.content, ROOT_BODY_V1)
-  assert.equal(before.root.description, DESC_V1)
-  assert.deepEqual(before.search.results.map(item => item.path), ['interests/piano.md'])
-  assert.ok(before.context.includes(DESC_V1))
-  const rawBefore = rawSnapshot()
+  const failed = await host.assemble(agent)
+  assert.equal(memoryContext(failed), undefined)
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session), [])
+  assert.equal(snapshotManifests(store).length, 1)
+  assert.equal(failed.sections[0].text, 'Native system prompt.')
+  assert.deepEqual(agent.toolNames(), nativeTools)
 
-  // Batch 1: a valid root rewrite and child create followed by a patch that cannot match.
-  const failedPatch = await invoke(write, {
-    operations: [
-      { action: 'replace', path: 'interests.md', content: 'SHOULD_NOT_APPEAR_BODY', name: 'SHOULD_NOT_APPEAR_NAME', description: 'SHOULD_NOT_APPEAR_DESC' },
-      { action: 'create', path: 'interests/should-not-exist.md', content: 'SHOULD_NOT_APPEAR_CHILD' },
-      { action: 'patch', path: 'history.md', oldText: 'TEXT_THAT_DOES_NOT_EXIST_ANYWHERE', newText: 'x' },
-    ],
-  })
-  assert.equal(failedPatch.ok, false)
-  assert.equal(failedPatch.error, 'text_not_found')
-  assert.equal(typeof failedPatch.message, 'string')
-  assert.ok(failedPatch.message.length > 0)
-  assert.deepEqual(await observe(), before, 'a failed patch must leave the old version visible in every layer')
-  assert.deepEqual(rawSnapshot(), rawBefore, 'a failed patch must not touch any file on disk')
-  assert.equal(existsSync(join(store.root, 'interests', 'should-not-exist.md')), false)
-  const missingAfterPatch = await http.post({ action: 'file-read', path: 'interests/should-not-exist.md' })
-  assert.equal(missingAfterPatch.status, 404)
-  assert.deepEqual(missingAfterPatch.body, { error: 'not_found' })
+  // The turn stays paused even after the write failure has been consumed.
+  assert.equal(memoryContext(await host.assemble(agent)), undefined)
+  assert.equal(snapshotManifests(store).length, 1)
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session), [])
 
-  // Batch 2: a valid metadata change followed by a path that escapes the memory root.
-  const failedEscape = await invoke(write, {
-    operations: [
-      { action: 'setMeta', path: 'interests.md', description: 'SHOULD_NOT_APPEAR_DESC_2' },
-      { action: 'create', path: '../escape.md', content: 'SHOULD_NOT_APPEAR_ESCAPE' },
-    ],
-  })
-  assert.equal(failedEscape.ok, false)
-  assert.equal(failedEscape.error, 'invalid_path')
-  assert.deepEqual(await observe(), before, 'an out-of-root path must roll back the earlier setMeta too')
-  assert.deepEqual(rawSnapshot(), rawBefore)
-  assert.equal(existsSync(join(store.root, '..', 'escape.md')), false)
-  assert.equal(existsSync(join(env.home, 'escape.md')), false)
-  assert.equal(readdirSync(join(env.home, 'memory-together')).includes('escape.md'), false)
-
-  // Batch 3: a valid child create followed by setMeta without name or description.
-  const failedMeta = await invoke(write, {
-    operations: [
-      { action: 'create', path: 'interests/should-not-exist-2.md', content: 'SHOULD_NOT_APPEAR_CHILD_2' },
-      { action: 'setMeta', path: 'interests.md' },
-    ],
-  })
-  assert.equal(failedMeta.ok, false)
-  assert.equal(failedMeta.error, 'invalid_request')
-  assert.deepEqual(await observe(), before)
-  assert.deepEqual(rawSnapshot(), rawBefore)
-
-  // No failure leaked its intermediate state into any read surface.
-  for (const surface of [before.searchHttp, before.space, before.file, before.search]) {
-    assert.equal(JSON.stringify(surface).includes('SHOULD_NOT_APPEAR'), false)
-  }
-  assert.equal(before.context.includes('SHOULD_NOT_APPEAR'), false)
-  const httpBadSearch = await http.post({ action: 'search', query: 'SHOULD_NOT_APPEAR' })
-  assert.equal(httpBadSearch.status, 200)
-  assert.deepEqual(httpBadSearch.body.results, [])
-  assert.deepEqual((await invoke(recall, { query: 'SHOULD_NOT_APPEAR' })).results, [])
-
-  // The store is not wedged: a later valid batch still commits through every layer.
-  const recovered = await invoke(write, { operations: [{ action: 'setMeta', path: 'values.md', description: 'VALUES_AFTER_RECOVERY' }] })
-  assert.deepEqual(recovered, { ok: true, changed: ['values.md'], indexUpdated: true })
-  const afterRecovery = await observe()
-  assert.ok(afterRecovery.context.includes('VALUES_AFTER_RECOVERY'))
-  assert.ok(afterRecovery.index.includes('VALUES_AFTER_RECOVERY'))
-  assert.equal(afterRecovery.space.memory.roots.find(root => root.path === 'values.md').description, 'VALUES_AFTER_RECOVERY')
-  assert.equal(afterRecovery.file.file.ok, true)
-  assert.equal(afterRecovery.file.file.content, ROOT_BODY_V1)
-  assert.equal(afterRecovery.root.description, DESC_V1)
-  assert.equal(afterRecovery.context.includes('SHOULD_NOT_APPEAR'), false)
-  assert.equal(host.warnings.length, 0)
-  assert.equal(http.warnings.length, 0)
-})
-
-// ---------------------------------------------------------------------------
-// 4. Settings HTTP clear → empty topics everywhere; clear while off
-// ---------------------------------------------------------------------------
-
-test('settings HTTP clear resets store, tools, archive and runtime context to nine empty topics, and clear while off keeps the switch off', async t => {
-  const env = createHome(t)
-  const store = new MemoryStore()
-  store.ensure()
-  const http = await startSettings(env)
-  const host = startRuntime(env)
-
-  const agent = host.makeAgent({ id: 's-clear', preset: 'standard' })
-  await host.emitCreated(agent.agent)
-  const recall = agent.tools.get('memory_recall')
-  const write = agent.tools.get('memory_write')
-
-  const seeded = await invoke(write, {
-    operations: [
-      { action: 'replace', path: 'interests.md', content: ROOT_BODY_V2, name: TOPIC_NAME, description: DESC_V2 },
-      { action: 'create', path: 'interests/piano.md', content: CHILD_BODY_V1 },
-      { action: 'create', path: 'relations/family.md', content: FAMILY_BODY },
-    ],
-  })
-  assert.equal(seeded.ok, true, JSON.stringify(seeded))
-
-  // Delete through the tool: the child moves to .archive, settings lists it,
-  // and tool recall/search no longer see it.
-  const archived = await invoke(write, { operations: [{ action: 'delete', path: 'relations/family.md' }] })
-  assert.equal(archived.ok, true, JSON.stringify(archived))
-  let space = await http.post({ action: 'space' })
+  // Settings are independent of daily snapshot failure.
+  const space = await http.post({ action: 'space' })
   assert.equal(space.status, 200)
-  assert.equal(space.body.archiveCount, 1)
-  const listed = await http.post({ action: 'archive-list' })
-  assert.equal(listed.status, 200)
-  assert.equal(listed.body.items.length, 1)
-  const item = listed.body.items[0]
-  assert.equal(item.path, '.archive/relations/family.md')
-  assert.equal(item.originalPath, 'relations/family.md')
-  assert.equal(item.kind, 'file')
-  assert.equal(typeof item.size, 'number')
-  assert.deepEqual((await invoke(recall, { query: 'FAMILY_BODY_SENTINEL' })).results, [])
-  assert.deepEqual((await http.post({ action: 'search', query: 'FAMILY_BODY_SENTINEL' })).body.results, [])
-  assert.equal(existsSync(join(store.root, '.archive', 'relations', 'family.md')), true)
-  assert.equal(agent.text().includes('FAMILY_BODY_SENTINEL'), false)
+  assert.equal(space.body.memory.roots.find(root => root.path === 'interests.md').description, DESC_V2)
+  const read = await http.post({ action: 'file-read', path: 'interests.md' })
+  assert.equal(read.status, 200)
+  assert.equal(read.body.file.content, BODY_V2)
 
-  // Restore via HTTP: the real store brings the file back and the tool finds it again.
-  const restored = await http.post({ action: 'archive-restore', path: item.path })
-  assert.equal(restored.status, 200)
-  assert.equal(restored.body.ok, true)
-  assert.equal(restored.body.path, 'relations/family.md')
-  const found = await invoke(recall, { query: 'FAMILY_BODY_SENTINEL' })
-  assert.deepEqual(found.results.map(entry => entry.path), ['relations/family.md'])
-  assert.deepEqual((await http.post({ action: 'archive-list' })).body, { items: [] })
-  assert.equal((await http.post({ action: 'space' })).body.archiveCount, 0)
+  host.endTurn(agent, 2)
+  host.beginTurn(agent, 3)
+  const recovered = await host.assemble(agent)
+  assertMemoryContext(recovered, store, {
+    roots: rootsV2,
+    description: DESC_V2,
+    absent: [DESC_V1, BODY_V1, BODY_V2, CHILD_BODY_V1, CHILD_BODY_V2],
+  })
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
+  assert.equal(snapshotManifests(store).length, 2)
 
-  // Archive it again so clear has both active and archived content to wipe.
-  assert.equal((await invoke(write, { operations: [{ action: 'delete', path: 'relations/family.md' }] })).ok, true)
-  assert.equal((await http.post({ action: 'space' })).body.archiveCount, 1)
-  const beforeClearText = agent.text()
-  assert.ok(beforeClearText.includes(DESC_V2))
-  assert.equal(beforeClearText.includes('ROOT_BODY_SENTINEL_GAMMA'), false)
-
-  // --- clear through the real HTTP handler --------------------------------
+  // Clearing through the real settings route resets memory and snapshots; the
+  // next turn injects the nine empty topics with no stale content.
   const cleared = await http.post({ action: 'clear' })
   assert.equal(cleared.status, 200)
   assert.deepEqual(cleared.body, { ok: true })
+  assert.equal(snapshotManifests(store).length, 0)
+  host.endTurn(agent, 3)
+  host.beginTurn(agent, 4)
+  const afterClear = await host.assemble(agent)
+  const text = assertMemoryContext(afterClear, store, {
+    description: DEFAULT_DESCRIPTION,
+    absent: [DESC_V2, BODY_V2, CHILD_BODY_V2, 'interests/piano.md'],
+  })
+  assert.ok(text.includes('No entries yet.'))
+  assert.equal(snapshotManifests(store).length, 1, 'the first turn after clear captures the empty memory')
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
+  assert.equal(host.warnings.length, 0)
+  assert.equal(http.warnings.length, 0)
+})
 
-  space = await http.post({ action: 'space' })
-  assert.equal(space.status, 200)
-  assert.equal(space.body.enabled, true)
-  assert.equal(space.body.archiveCount, 0)
-  assert.deepEqual(space.body.memory.roots, ROOTS.map(({ path, name, description }) => ({ path, name, description })))
-  assert.equal(space.body.memory.totalChars, 0)
-  assert.deepEqual(space.body.memory.limits, { ...LIMITS })
-  assert.equal(space.body.memory.index, store.readIndex())
-  const clearLines = space.body.memory.index.replace(/\n$/, '').split('\n')
-  assert.equal(clearLines.length, 9)
-  for (const definition of ROOTS) assert.ok(clearLines.includes(`- [${definition.name}](${definition.path}) — ${DEFAULT_DESCRIPTION}`))
-  for (const stale of [DESC_V2, 'ROOT_BODY_SENTINEL_GAMMA', 'CHILD_BODY_SENTINEL_BETA', 'FAMILY_BODY_SENTINEL', 'piano notes']) {
-    assert.equal(space.body.memory.index.includes(stale), false, `cleared index must not keep ${stale}`)
+// ---------------------------------------------------------------------------
+// 3. Real SnapshotStore + settings restore, corruption, busy and clear
+// ---------------------------------------------------------------------------
+
+test('real SnapshotStore and settings HTTP expose snapshot data, preserve memory on failure and stay usable while disabled', async t => {
+  const env = createHome(t)
+  const store = new MemoryStore()
+  store.ensure()
+  let held = false
+  let failNextSnapshotManifest = false
+  const fileOps = {
+    readFile: (p, e) => fs.readFile(p, e),
+    readdir: (p, o) => fs.readdir(p, o),
+    mkdir: (p, o) => fs.mkdir(p, o),
+    rm: (p, o) => fs.rm(p, o),
+    rename: (a, b) => fs.rename(a, b),
+    stat: p => fs.stat(p),
+    writeFileAtomic: async (p, content, options) => {
+      if (failNextSnapshotManifest && p.endsWith('.json')) {
+        failNextSnapshotManifest = false
+        throw Object.assign(new Error('simulated snapshot manifest write failure'), { code: 'ENOSPC' })
+      }
+      await fs.mkdir(path.dirname(p), { recursive: true })
+      await fs.writeFile(p, content, options)
+    },
+    withFileLock: async (_lockPath, operation) => {
+      if (held) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      return operation()
+    },
   }
-  assert.deepEqual((await http.post({ action: 'archive-list' })).body, { items: [] })
-  assert.equal(existsSync(join(store.root, '.archive', 'relations', 'family.md')), false)
-  const archiveLeaves = readdirSync(join(store.root, '.archive'), { recursive: true, withFileTypes: true })
-    .filter(entry => entry.isFile() && !entry.name.startsWith('.'))
-  assert.deepEqual(archiveLeaves, [])
+  let tick = 1000
+  const snapshots = new SnapshotStore({ env: process.env, store, fileOps, now: () => tick++, random: () => `r${tick}` })
+  const http = await startSettings(env, { store, snapshotStore: snapshots, fileOps })
+  const initial = store.snapshotFiles()
+  assert.equal(initial.ok, true)
+  const childV1 = 'child-v1 sentinel\n'
+  const childV2 = 'child-v2 changed\n'
+  const rootV1 = initial.files.find(file => file.path === 'interests.md').content
+  assert.deepEqual(store.restoreFiles([...initial.files, { path: 'interests/piano.md', content: childV1 }]), { ok: true })
+  const captured = await snapshots.capture()
+  assert.equal(captured.ok, true)
+  assert.equal(captured.created, true)
 
-  // HTTP, the store and the still-injected tools all show empty templates.
-  const emptyFile = await http.post({ action: 'file-read', path: 'interests.md' })
-  assert.equal(emptyFile.status, 200)
-  assert.equal(emptyFile.body.file.content, '')
-  assert.equal(emptyFile.body.file.name, TOPIC_NAME)
-  assert.equal(emptyFile.body.file.description, DEFAULT_DESCRIPTION)
-  const missingChild = await http.post({ action: 'file-read', path: 'interests/piano.md' })
-  assert.equal(missingChild.status, 404)
-  assert.deepEqual(missingChild.body, { error: 'not_found' })
-  for (const query of ['piano', 'chopin', 'FAMILY_BODY_SENTINEL', 'ROOT_BODY_SENTINEL_GAMMA']) {
-    assert.deepEqual((await http.post({ action: 'search', query })).body.results, [], `settings search still finds ${query}`)
-    assert.deepEqual((await invoke(recall, { query })).results, [], `memory_recall still finds ${query}`)
+  const listed = await http.post({ action: 'snapshot-list' })
+  assert.equal(listed.status, 200)
+  assert.equal(listed.body.ok, true)
+  assert.equal(listed.body.items.length, 1)
+  const manifest = listed.body.items[0]
+  assert.equal(manifest.id, captured.id)
+  assert.equal(manifest.version, 1)
+  assert.equal(typeof manifest.createdAt, 'number')
+  assert.ok(Number.isFinite(manifest.createdAt))
+  const currentFiles = store.snapshotFiles()
+  assert.equal(currentFiles.ok, true)
+  assert.deepEqual(manifest.files.map(file => file.path), currentFiles.files.map(file => file.path))
+  for (const file of manifest.files) {
+    assert.deepEqual(Object.keys(file).sort(), ['path', 'sha256', 'size'])
+    assert.match(file.sha256, /^[a-f0-9]{64}$/)
+    assert.ok(Number.isInteger(file.size) && file.size > 0)
   }
-  const emptyRecall = await invoke(recall)
-  assert.equal(emptyRecall.content, space.body.memory.index)
-  const emptyRoot = await invoke(recall, { path: 'interests.md' })
-  assert.equal(emptyRoot.ok, true)
-  assert.equal(emptyRoot.content, '')
-  assert.equal(emptyRoot.description, DEFAULT_DESCRIPTION)
-  assert.equal((await store.readActive('interests/piano.md')).error, 'not_found')
-  assert.equal(agent.contextCalls(), 1, 'clear does not re-register the dynamic context')
-  assert.equal(agent.registerCalls(), 2)
-  assert.equal(agent.text(), `${GUIDANCE}\n\n${space.body.memory.index.trim()}`)
-  assert.ok(agent.text().includes('No entries yet.'))
-  assert.equal(agent.text().includes(DESC_V2), false)
+  assert.deepEqual(Object.keys(listed.body).sort(), ['items', 'ok'])
 
-  // --- clear while switched off keeps the switch off ----------------------
-  const wroteAfterClear = await invoke(write, { operations: [{ action: 'setMeta', path: 'values.md', description: 'AFTER_CLEAR_DESC' }] })
-  assert.equal(wroteAfterClear.ok, true)
-  assert.ok(agent.text().includes('AFTER_CLEAR_DESC'))
+  const read = await http.post({ action: 'snapshot-read', id: captured.id, path: 'interests/piano.md' })
+  assert.equal(read.status, 200)
+  assert.deepEqual(read.body, { ok: true, id: captured.id, path: 'interests/piano.md', content: childV1 })
+
+  const invalidIds = [
+    { action: 'snapshot-read', path: 'interests/piano.md' },
+    { action: 'snapshot-read', id: '', path: 'interests/piano.md' },
+    { action: 'snapshot-read', id: 123, path: 'interests/piano.md' },
+    { action: 'snapshot-read', id: null, path: 'interests/piano.md' },
+    { action: 'snapshot-read', id: [], path: 'interests/piano.md' },
+    { action: 'snapshot-restore', path: 'interests/piano.md' },
+    { action: 'snapshot-restore', id: '', path: 'interests/piano.md' },
+    { action: 'snapshot-restore', id: 123, path: 'interests/piano.md' },
+    { action: 'snapshot-restore', id: null, path: 'interests/piano.md' },
+    { action: 'snapshot-restore', id: [], path: 'interests/piano.md' },
+  ]
+  for (const body of invalidIds) {
+    assertError(await http.post(body), 400, 'invalid_request')
+  }
+  assertError(await http.post({ action: 'snapshot-read', id: captured.id }), 400, 'invalid_path')
+  for (const invalidPath of ['', 123, null, []]) {
+    assertError(await http.post({ action: 'snapshot-read', id: captured.id, path: invalidPath }), 400, 'invalid_path')
+    assertError(await http.post({ action: 'snapshot-restore', id: captured.id, path: invalidPath }), 400, 'invalid_path')
+  }
+  assertError(
+    await http.post({ action: 'snapshot-read', id: 'missing-snapshot', path: 'interests/piano.md' }),
+    404,
+    'snapshot_not_found',
+  )
+  assertError(
+    await http.post({ action: 'snapshot-restore', id: 'missing-snapshot' }),
+    404,
+    'snapshot_not_found',
+  )
+  assertError(
+    await http.post({ action: 'snapshot-read', id: captured.id, path: 'missing.md' }),
+    404,
+    'snapshot_not_found',
+  )
+  assertError(
+    await http.post({ action: 'snapshot-restore', id: captured.id, path: 'missing.md' }),
+    404,
+    'snapshot_not_found',
+  )
+  assert.deepEqual(store.snapshotFiles(), currentFiles)
+
+  assert.deepEqual(store.restoreFile('interests.md', `${rootV1}changed root`), { ok: true, path: 'interests.md' })
+  assert.deepEqual(store.restoreFile('interests/piano.md', childV2), { ok: true, path: 'interests/piano.md' })
+  const beforeSingle = store.snapshotFiles()
+  const single = await http.post({ action: 'snapshot-restore', id: captured.id, path: 'interests/piano.md' })
+  assert.equal(single.status, 200)
+  assert.deepEqual(single.body, { ok: true, snapshotId: captured.id, scope: 'file' })
+  const afterSingle = store.snapshotFiles()
+  assert.equal(afterSingle.files.find(file => file.path === 'interests/piano.md').content, childV1)
+  assert.equal(afterSingle.files.find(file => file.path === 'interests.md').content, beforeSingle.files.find(file => file.path === 'interests.md').content)
+  const singleRead = await http.post({ action: 'file-read', path: 'interests/piano.md' })
+  assert.equal(singleRead.status, 200)
+  assert.equal(singleRead.body.file.content, childV1)
+  const singleSpace = await http.post({ action: 'space' })
+  assert.equal(singleSpace.status, 200)
+  assert.ok(singleSpace.body.memory.totalChars > 0)
+  assert.ok((await http.post({ action: 'snapshot-list' })).body.items.length >= 2)
+
+  assert.deepEqual(store.restoreFile('interests/piano.md', 'third version\n'), { ok: true, path: 'interests/piano.md' })
+  assert.deepEqual(store.restoreFile('family.md', 'unrelated family\n'), { ok: true, path: 'family.md' })
+  const full = await http.post({ action: 'snapshot-restore', id: captured.id })
+  assert.equal(full.status, 200)
+  assert.deepEqual(full.body, { ok: true, snapshotId: captured.id, scope: 'all' })
+  const expectedRestored = [...initial.files, { path: 'interests/piano.md', content: childV1 }]
+    .sort((a, b) => a.path.localeCompare(b.path))
+  assert.deepEqual(store.snapshotFiles(), { ok: true, files: expectedRestored })
+  const fullSpace = await http.post({ action: 'space' })
+  assert.equal(fullSpace.status, 200)
+  assert.ok(fullSpace.body.memory.roots.every(root => root.description === DEFAULT_DESCRIPTION))
+  const fullRead = await http.post({ action: 'file-read', path: 'interests/piano.md' })
+  assert.equal(fullRead.status, 200)
+  assert.equal(fullRead.body.file.content, childV1)
+  assertError(await http.post({ action: 'file-read', path: 'family.md' }), 404, 'not_found')
+
+  const blob = join(env.home, 'memory-together', 'snapshots', 'files', manifest.files[0].sha256)
+  const originalBlob = await fs.readFile(blob, 'utf8')
+  const manifestPath = join(env.home, 'memory-together', 'snapshots', 'manifests', `${captured.id}.json`)
+  const originalManifest = await fs.readFile(manifestPath, 'utf8')
+  await fs.writeFile(blob, 'damaged blob')
+  const beforeCorrupt = store.snapshotFiles()
+  const corruptBlob = await http.post({ action: 'snapshot-restore', id: captured.id })
+  assertError(corruptBlob, 500, 'snapshot_corrupt')
+  assert.deepEqual(store.snapshotFiles(), beforeCorrupt)
+  await fs.writeFile(manifestPath, '{ broken')
+  const corruptManifest = await http.post({ action: 'snapshot-read', id: captured.id, path: 'interests/piano.md' })
+  assertError(corruptManifest, 500, 'snapshot_corrupt')
+  assert.deepEqual(store.snapshotFiles(), beforeCorrupt)
+  await fs.writeFile(blob, originalBlob)
+  await fs.writeFile(manifestPath, originalManifest)
+
+  assert.deepEqual(store.restoreFile('interests/piano.md', 'changed before failed restore\n'), {
+    ok: true,
+    path: 'interests/piano.md',
+  })
+  const beforeFailureMemory = store.snapshotFiles()
+  const beforeFailureList = (await http.post({ action: 'snapshot-list' })).body.items
+  failNextSnapshotManifest = true
+  const failedSnapshot = await http.post({ action: 'snapshot-restore', id: captured.id })
+  assertError(failedSnapshot, 500, 'capture_failed')
+  assert.equal(failNextSnapshotManifest, false)
+  assert.deepEqual(store.snapshotFiles(), beforeFailureMemory)
+  assert.deepEqual((await http.post({ action: 'snapshot-list' })).body.items, beforeFailureList)
+  const retriedRestore = await http.post({ action: 'snapshot-restore', id: captured.id })
+  assert.equal(retriedRestore.status, 200)
+  assert.deepEqual(retriedRestore.body, { ok: true, snapshotId: captured.id, scope: 'all' })
+  assert.equal(store.snapshotFiles().files.find(file => file.path === 'interests/piano.md').content, childV1)
+
+  const beforeBusyMemory = store.snapshotFiles()
+  const beforeBusyList = (await http.post({ action: 'snapshot-list' })).body.items
+  held = true
+  const busyRestore = await http.post({ action: 'snapshot-restore', id: captured.id })
+  const busyClear = await http.post({ action: 'clear' })
+  assertError(busyRestore, 409, 'busy')
+  assertError(busyClear, 409, 'busy')
+  held = false
+  assert.deepEqual(store.snapshotFiles(), beforeBusyMemory)
+  assert.deepEqual((await http.post({ action: 'snapshot-list' })).body.items, beforeBusyList)
+  const retriedBusyRestore = await http.post({ action: 'snapshot-restore', id: captured.id, path: 'interests/piano.md' })
+  assert.equal(retriedBusyRestore.status, 200)
+  assert.deepEqual(retriedBusyRestore.body, { ok: true, snapshotId: captured.id, scope: 'file' })
 
   const off = await http.post({ action: 'off' })
   assert.equal(off.status, 200)
   assert.deepEqual(off.body, { enabled: false })
-  assert.equal(agent.tools.size, 0)
-  assert.equal(agent.contexts.size, 0)
-
-  const clearedOff = await http.post({ action: 'clear' })
-  assert.equal(clearedOff.status, 200)
-  assert.deepEqual(clearedOff.body, { ok: true })
   const offSpace = await http.post({ action: 'space' })
   assert.equal(offSpace.status, 200)
   assert.equal(offSpace.body.enabled, false)
-  assert.equal(offSpace.body.archiveCount, 0)
-  assert.equal(offSpace.body.memory.totalChars, 0)
-  assert.equal(offSpace.body.memory.roots.find(root => root.path === 'values.md').description, DEFAULT_DESCRIPTION)
-  assert.equal(offSpace.body.memory.index.includes('AFTER_CLEAR_DESC'), false)
-  assert.deepEqual(JSON.parse(readFileSync(join(env.home, 'memory-together', 'state.json'), 'utf8')), { enabled: false })
-  assert.equal(isMemoryEnabled(), false)
-  assert.equal(agent.tools.size, 0)
-  assert.equal(agent.contexts.size, 0)
+  assert.ok(offSpace.body.memory.totalChars > 0)
+  const offFile = await http.post({ action: 'file-read', path: 'interests/piano.md' })
+  assert.equal(offFile.status, 200)
+  assert.equal(offFile.body.file.content, childV1)
+  const offSearch = await http.post({ action: 'search', query: 'sentinel' })
+  assert.equal(offSearch.status, 200)
+  assert.ok(offSearch.body.results.some(item => item.path === 'interests/piano.md'))
+  const disabledList = await http.post({ action: 'snapshot-list' })
+  assert.equal(disabledList.status, 200)
+  assert.ok(disabledList.body.items.length >= 1)
+  const disabledRead = await http.post({ action: 'snapshot-read', id: captured.id, path: 'interests/piano.md' })
+  assert.equal(disabledRead.status, 200)
+  assert.equal(disabledRead.body.content, childV1)
+  const countBeforeOffRestore = disabledList.body.items.length
+  assert.deepEqual(store.restoreFile('interests/piano.md', 'changed while disabled\n'), {
+    ok: true,
+    path: 'interests/piano.md',
+  })
+  const offRestore = await http.post({ action: 'snapshot-restore', id: captured.id, path: 'interests/piano.md' })
+  assert.equal(offRestore.status, 200)
+  assert.deepEqual(offRestore.body, { ok: true, snapshotId: captured.id, scope: 'file' })
+  assert.equal((await http.post({ action: 'file-read', path: 'interests/piano.md' })).body.file.content, childV1)
+  assert.ok((await http.post({ action: 'snapshot-list' })).body.items.length > countBeforeOffRestore)
 
-  const on = await http.post({ action: 'on' })
-  assert.equal(on.status, 200)
-  assert.deepEqual(on.body, { enabled: true })
-  assert.equal(isMemoryEnabled(), true)
-  assert.equal(agent.tools.size, 2)
-  assert.equal(agent.contexts.size, 1)
-  assert.equal(agent.text(), `${GUIDANCE}\n\n${offSpace.body.memory.index.trim()}`)
-  assert.equal(agent.text().includes('AFTER_CLEAR_DESC'), false)
-  assert.equal(agent.registerCalls(), 4)
-  const finalSpace = await http.post({ action: 'space' })
-  assert.equal(finalSpace.status, 200)
-  assert.equal(finalSpace.body.enabled, true)
-  assert.equal(finalSpace.body.memory.index, store.readIndex())
-  assert.equal(host.warnings.length, 0)
-  assert.equal(http.warnings.length, 0)
+  const cleared = await http.post({ action: 'clear' })
+  assert.equal(cleared.status, 200)
+  assert.deepEqual(cleared.body, { ok: true })
+  const afterClearSpace = await http.post({ action: 'space' })
+  assert.equal(afterClearSpace.status, 200)
+  assert.equal(afterClearSpace.body.enabled, false)
+  assert.equal(afterClearSpace.body.memory.totalChars, 0)
+  assert.ok(afterClearSpace.body.memory.roots.every(root => root.description === DEFAULT_DESCRIPTION))
+  assert.deepEqual((await http.post({ action: 'snapshot-list' })).body, { ok: true, items: [] })
+  assert.equal(store.snapshotFiles().files.length, ROOTS.length)
+  assertError(await http.post({ action: 'file-read', path: 'interests/piano.md' }), 404, 'not_found')
+  assert.deepEqual((await http.post({ action: 'search', query: 'sentinel' })).body.results, [])
+  assert.equal(snapshotManifests(store).length, 0)
+  assert.equal(existsSync(join(env.home, 'memory-together', 'snapshots')), false)
 })
 
 // ---------------------------------------------------------------------------
-// 5. Bundle wiring + L3 scenario fixtures (static; no real DSH is launched)
+// 4. Bundle wiring + native-tool scenario fixtures (static; no real DSH)
 // ---------------------------------------------------------------------------
 
-test('bundle wiring and L3 scenario fixtures stay aligned with the new contract (static checks, no real DSH launched)', () => {
+test('bundle wiring and scripted host scenarios use native tools without legacy memory tools or chat setRoot behavior', () => {
   const rootUrl = new URL('./', import.meta.url)
   const pkg = JSON.parse(readFileSync(new URL('package.json', rootUrl), 'utf8'))
   assert.equal(pkg.name, 'dsh-memory-together')
@@ -1017,81 +992,98 @@ test('bundle wiring and L3 scenario fixtures stay aligned with the new contract 
     inject: ['@deepseek-ai/dsh-client-ui-settings-general'],
   })
   assert.equal(pkg.scripts.test, 'node --test *.test.mjs')
+  assert.equal(pkg.scripts.check, 'node tests/check-plugin.mjs')
 
-  const shipped = [
+  for (const file of [
     'icons/icon.png',
     'cordis.patch.yml',
     'index.mjs',
     'runtime.mjs',
     'memory-store.mjs',
-    'memory-tools.mjs',
+    'snapshots.mjs',
     'guidance.md',
     'client.js',
-    'docs/product-design.md',
+    'docs/PRD.md',
+    'docs/architecture.md',
+    'docs/ui-design.md',
     'docs/testing.md',
-  ]
-  for (const file of shipped) {
+  ]) {
     assert.ok(pkg.files.includes(file), `package whitelist must ship ${file}`)
-    assert.ok(existsSync(new URL(file, rootUrl)), `${file} must exist`)
   }
+  for (const file of pkg.files) assert.ok(existsSync(new URL(file, rootUrl)), `${file} must exist`)
   assert.equal(pkg.files.some(file => file.endsWith('.test.mjs')), false, 'tests never enter the published package')
   assert.equal(pkg.files.includes('integration.test.mjs'), false)
-  assert.equal(pkg.files.includes('docs/implementation-plan.md'), false)
-  assert.equal(pkg.files.includes('docs/architecture-contract.md'), false)
+  assert.equal(pkg.files.includes('memory-tools.mjs'), false)
+  assert.equal(pkg.files.includes('docs/product-design.md'), false, 'superseded product design must not enter the published package')
+  assert.deepEqual(pkg.peerDependencies, { '@deepseek-ai/dsh-atomic-write': '^0.3.0-rc.4' })
 
-  // The client loader id must be the npm package name; a mismatch makes the
-  // real DSH host load the same bundle twice (observed and fixed in L3).
   const clientSource = readFileSync(new URL('client.js', rootUrl), 'utf8')
   let definition = null
   vm.runInNewContext(clientSource, {
     window: { __ModuleLoader__: { load(value) { definition = value } } },
   }, { filename: 'client.js' })
-  assert.ok(definition, 'client.js must register through window.__ModuleLoader__.load')
+  assert.ok(definition)
   assert.equal(definition.id, 'dsh-memory-together')
-  assert.equal(definition.id, pkg.name, 'the client loader id must equal the package name')
+  assert.equal(definition.id, pkg.name)
   assert.equal(typeof definition.factory, 'function')
   assert.equal((clientSource.match(/__ModuleLoader__\.load\(/g) || []).length, 1)
 
-  // The bundle patch only inserts the two new Host entries; it never declares
-  // or overrides an Agent preset and carries no old identifiers.
   const patch = readFileSync(new URL('cordis.patch.yml', rootUrl), 'utf8')
   const yamlText = patch.split(/\r?\n/).filter(line => !/^\s*#/.test(line)).join('\n')
   assert.deepEqual([...yamlText.matchAll(/^\s*-\s+id:\s*(\S+)/gm)].map(match => match[1]), ['memory-together-settings', 'memory-together-runtime'])
   assert.deepEqual([...yamlText.matchAll(/^\s*name:\s*(\S+)/gm)].map(match => match[1]), ['dsh-memory-together', 'dsh-memory-together/runtime'])
-  assert.doesNotMatch(yamlText, /presets|agentPresets|explore/i, 'the patch must not touch Agent presets or legacy entries')
+  assert.doesNotMatch(yamlText, /presets|agentPresets|memory-tools/i)
 
-  // Five L3 scenario fixtures under tests/scenarios with their key fields.
   const scenarioDir = new URL('tests/scenarios/', rootUrl)
-  assert.ok(existsSync(scenarioDir) && statSync(scenarioDir).isDirectory(), 'tests/scenarios must exist')
+  assert.ok(existsSync(scenarioDir) && statSync(scenarioDir).isDirectory())
   assert.deepEqual(readdirSync(scenarioDir).filter(name => name.endsWith('.yaml')).sort(), SCENARIO_FILES)
-  const scenarios = Object.fromEntries(SCENARIO_FILES.map(file => [file, readFileSync(new URL(file, scenarioDir), 'utf8').replaceAll('\r\n', '\n')]))
+  const scenarios = Object.fromEntries(SCENARIO_FILES.map(file => [
+    file,
+    readFileSync(new URL(file, scenarioDir), 'utf8').replaceAll('\r\n', '\n'),
+  ]))
 
   for (const file of SCENARIO_FILES) {
     const text = scenarios[file]
+    assert.match(text, /-l4[-.]/.test(file) ? /^level: L4$/m : /^level: L3$/m, file)
     const id = file.replace(/\.yaml$/, '')
     assert.match(text, new RegExp(`^id: ${id}$`, 'm'), file)
     assert.match(text, /^plugins: \[memory-together\]$/m, file)
     assert.match(text, /^covers: \[MT-[0-9, MT-]+\]$/m, file)
     assert.match(text, /^steps:$/m, file)
-    assert.doesNotMatch(text, /explore_together|explore-together/, `${file} must not reference old tool or plugin identifiers`)
+    assert.doesNotMatch(text, /explore_together|explore-together|memory_recall|memory_write|memory-tools/i, `${file} must not expect dedicated memory tools or legacy identifiers`)
     for (const line of text.split('\n')) {
-      if (line.includes('一起探索')) assert.match(line, /:\s*0(?:\s*[,}])/, `${file}: the legacy persona may only appear as a count-0 negative expectation`)
+      if (line.includes('一起探索')) {
+        assert.match(line, /:\s*0(?:\s*[,}])/, `${file}: the legacy persona may only appear as a count-0 negative expectation`)
+      }
     }
   }
 
-  // standard: autonomous two-tool write, metadata update, new session, settings UI.
-  const standard = scenarios['memory-together-standard.yaml']
-  assert.match(standard, /^covers: \[MT-02, MT-03, MT-04, MT-05, MT-07\]$/m)
-  assert.match(standard, /^\s*offered: \[memory_recall, memory_write\]$/m)
-  assert.match(standard, /^\s*- tool: memory_recall$/m)
-  assert.match(standard, /^\s*- tool: memory_write$/m)
-  assert.match(standard, /^\s*- action: replace$/m)
-  assert.match(standard, /^\s*- action: setMeta$/m)
-  assert.match(standard, /^\s*- \{new_session: true\}$/m)
-  assert.ok(standard.includes("result_contains: ['\"ok\":true', '\"indexUpdated\":true']"))
-  for (const label of ['name: Memory Together', 'name: 记忆总开关', 'name: 清空全部记忆']) assert.ok(standard.includes(label), `standard scenario should cover ${label}`)
+  const realScenarios = SCENARIO_FILES
+    .filter(file => file.startsWith('memory-together-l4-mt'))
+    .map(file => scenarios[file])
+  assert.deepEqual(
+    new Set(realScenarios.flatMap(text => [...text.matchAll(/^covers: \[(MT-0[1-6])\]$/gm)].map(match => match[1]))),
+    new Set(['MT-01', 'MT-02', 'MT-03', 'MT-04', 'MT-05', 'MT-06']),
+  )
+  for (const text of realScenarios) {
+    assert.match(text, /^level: L4$/m)
+    assert.doesNotMatch(text, /^\s*script:/m, 'real-model scenarios must not prescribe tool calls')
+  }
 
-  // chat / minimal / cordis: each official persona is preserved and both memory tools are offered.
+  // standard: native read/write on the real memory directory, new session,
+  // and the settings page can inspect and clear the same memory.
+  const standard = scenarios['memory-together-standard.yaml']
+  assert.match(standard, /^covers: \[MT-02, MT-03, MT-04, MT-05(?:, MT-07)?\]$/m)
+  assert.match(standard, /^\s*- tool: read$/m)
+  assert.match(standard, /^\s*- tool: write$/m)
+  assert.match(standard, /file_path: \.\.\/\.\.\/\.\.\/\.dsh\/memory-together\/memory\/interests\.md/)
+  assert.match(standard, /^\s*- \{new_session: true\}$/m)
+  for (const label of ['name: Memory Together', 'name: 记忆总开关', 'name: 清空全部记忆']) {
+    assert.ok(standard.includes(label), `standard scenario should cover ${label}`)
+  }
+
+  // chat / minimal / cordis: official personas stay intact without a chat
+  // allowlist rewrite or any memory tool registration.
   const personaScenarios = [
     ['memory-together-chat.yaml', '聊天模式', '该助手为DeepSeek，由深度求索公司创造。'],
     ['memory-together-minimal.yaml', '极简模式', 'You are a helpful software engineer assistant.'],
@@ -1101,17 +1093,106 @@ test('bundle wiring and L3 scenario fixtures stay aligned with the new contract 
     const text = scenarios[file]
     assert.match(text, /^covers: \[MT-08\]$/m, file)
     assert.match(text, new RegExp(`^preset: ${preset}$`, 'm'), file)
-    assert.match(text, /^\s*offered: \[memory_recall, memory_write\]$/m, file)
     assert.ok(text.includes(`"${officialPersona}": 1`), `${file} keeps its official persona`)
-    assert.ok(text.includes("'\"ok\":true', 'Interests and desires', 'No entries yet.'"), `${file} exercises memory_recall against the empty topics`)
+    assert.doesNotMatch(text, /^\s*offered:\s*\[.*memory/i, file)
   }
+  assert.match(scenarios['memory-together-chat.yaml'], /^\s*offered: \[web_fetch\]$/m)
 
-  // ptc: memory tools are reached through the in-program `tools` binding.
+  // ptc: native file tools are reached through the standard programmatic
+  // `tools` binding; there is no memory-specific tool API.
   const ptc = scenarios['memory-together-ptc.yaml']
   assert.match(ptc, /^covers: \[MT-08\]$/m)
   assert.match(ptc, /^preset: PTC 模式$/m)
   assert.match(ptc, /^\s*- tool: run_code$/m)
   assert.match(ptc, /^\s*offered: \[run_code\]$/m)
-  assert.ok(ptc.includes('tools.memory_recall({ path: "interests.md" })'))
-  assert.ok(ptc.includes("'Interests and desires', 'No entries yet.'"))
+  assert.ok(ptc.includes('tools.read('))
+  assert.ok(ptc.includes('tools.write('))
+  assert.equal(ptc.includes('tools.memory_'), false)
+})
+
+test('M-B invalid persisted switch blocks startup context and grants until explicit recovery',async t=>{
+  const env=createHome(t)
+  const store=new MemoryStore()
+  seedMemory(store)
+  const http=await startSettings(env)
+  assert.equal((await http.post({action:'off'})).status,200)
+  writeFileSync(memoryStatePath(),'{')
+  const host=startRuntime(env)
+  const agent=host.makeAgent({id:'state',preset:'standard',mode:'workspace-write'})
+  await host.emitCreated(agent.agent)
+  host.beginTurn(agent,1)
+  assert.equal(!!memoryContext(await host.assemble(agent)),false)
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session),[])
+  const space=await http.post({action:'space'})
+  assert.equal(space.body.enabled,false)
+  assert.equal(space.body.stateError,true)
+  assert.equal(readFileSync(memoryStatePath(),'utf8'),'{')
+  assert.equal((await http.post({action:'on'})).body.enabled,true)
+  host.endTurn(agent,1)
+  host.beginTurn(agent,2)
+  assert.ok(memoryContext(await host.assemble(agent)))
+  assert.deepEqual(host.sandbox.pluginRoots(agent.session),[canonicalRoot(store)])
+})
+
+for(const action of ['space','off','snapshot-list','snapshot-read','file','all','clear']) test('M-E broken header on restart permits '+action,async t=>{
+  const env=createHome(t)
+  const store=new MemoryStore()
+  seedMemory(store)
+  const s=new SnapshotStore({store})
+  const {id,ok}=await s.capture()
+  assert.ok(ok)
+  const path='interests.md', target=join(store.root,path)
+  const original=readFileSync(target,'utf8')
+  writeFileSync(target,'broken header')
+  const http=await startSettings(env)
+  assert.ok(http.warnings.length)
+  if(action==='file'||action==='all'){
+    const result=await http.post({action:'snapshot-restore',id,...(action==='file'?{path}:{})})
+    assert.equal(result.status,200,result.text)
+    assert.equal(readFileSync(target,'utf8'),original)
+    const backup=(await s.list()).items.find(m=>m.id!==id)
+    assert.ok(backup)
+    assert.equal((await s.read(backup.id,path)).content,'broken header')
+    return
+  }
+  const result=await http.post({action,id,path})
+  assert.equal(result.status,200,result.text)
+  if(action==='space') assert.equal(result.body.memoryError,'invalid_root_file')
+  if(action==='off') assert.equal(isMemoryEnabled(),false)
+  if(action==='snapshot-list') assert.equal(result.body.items[0].id,id)
+  if(action==='snapshot-read') assert.equal(result.body.content,original)
+  if(action==='clear'){
+    assert.equal(store.summary().totalChars,0)
+    assert.deepEqual((await s.list()).items,[])
+  }else assert.equal(readFileSync(target,'utf8'),'broken header')
+})
+
+test('off and on within one turn never repeat capture',async t=>{
+  const env=createHome(t)
+  const http=await startSettings(env), host=startRuntime(env)
+  const agent=host.makeAgent({id:'same',preset:'standard',mode:'workspace-write'})
+  await host.emitCreated(agent.agent)
+  host.beginTurn(agent,1)
+  assert.ok(memoryContext(await host.assemble(agent)))
+  const locks=env.atomic.lockCalls.length
+  assert.equal(locks,1)
+  for(const action of ['off','on']) assert.equal((await http.post({action})).status,200)
+  await host.assemble(agent)
+  assert.equal(env.atomic.lockCalls.length,locks)
+  host.endTurn(agent,1)
+  host.beginTurn(agent,2)
+  assert.ok(memoryContext(await host.assemble(agent)))
+  assert.equal(env.atomic.lockCalls.length,locks+1)
+})
+
+test('settings exposes nonblank topics even before the model refreshes a default description',async t=>{
+  const env=createHome(t),store=new MemoryStore()
+  store.ensure()
+  await fs.appendFile(join(store.root,'identity.md'),'actual body')
+  writeChild(store.root,'interests/hobby.md','piano')
+  const http=await startSettings(env)
+  const result=await http.post({action:'space'})
+  for(const name of ['identity.md','interests.md']){
+    assert.equal(result.body.memory.roots.find(r=>r.path===name).hasContent,true)
+  }
 })

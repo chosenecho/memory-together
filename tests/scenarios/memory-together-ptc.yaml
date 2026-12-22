@@ -1,5 +1,6 @@
 id: memory-together-ptc
-title: Memory Together 在官方 PTC 模式通过程序内 tools 绑定调用记忆工具
+level: L3
+title: Memory Together 在官方 PTC 模式通过程序内原生文件工具读取和更新记忆
 plugins: [memory-together]
 covers: [MT-08]
 preset: PTC 模式
@@ -10,11 +11,40 @@ steps:
         args:
           description: 读取兴趣记忆文件
           code: |
-            const result = await tools.memory_recall({ path: "interests.md" });
+            const result = await tools.read({ file_path: "../../../.dsh/memory-together/memory/interests.md" });
             inspect(result);
     expect:
       system_counts: {"You are a coding agent": 1, "你是「一起探索」的智能伙伴": 0}
       offered: [run_code]
       tools:
         - name: run_code
-          result_contains: ['"ok":true', 'Interests and desires', 'No entries yet.']
+          result_contains: ['Interests and desires', 'No entries yet.']
+  - say: 更新兴趣记忆的摘要和正文。
+    script:
+      - tool: run_code
+        args:
+          description: 更新兴趣记忆
+          code: |
+            const result = await tools.write({
+              file_path: "../../../.dsh/memory-together/memory/interests.md",
+              content: "---\nname: \"Interests and desires\"\ndescription: \"Piano practice notes.\"\n---\n\nLearns piano on Wednesdays."
+            });
+            inspect(result);
+    expect:
+      offered: [run_code]
+      files:
+        ../../../.dsh/memory-together/memory/interests.md:
+          contains: ['Piano practice notes.', 'Learns piano on Wednesdays.']
+  - say: 再次读取以确认写入内容。
+    script:
+      - tool: run_code
+        args:
+          description: 确认兴趣记忆已更新
+          code: |
+            const result = await tools.read({ file_path: "../../../.dsh/memory-together/memory/interests.md" });
+            inspect(result);
+    expect:
+      offered: [run_code]
+      tools:
+        - name: run_code
+          result_contains: ['Piano practice notes.', 'Learns piano on Wednesdays.']

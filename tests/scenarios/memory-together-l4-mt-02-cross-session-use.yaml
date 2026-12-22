@@ -1,0 +1,20 @@
+id: memory-together-l4-mt-02-cross-session-use
+level: L4
+title: MT-02 按需读取摘要未提及的正文线索
+plugins: [memory-together]
+covers: [MT-02]
+memory_fixtures: [material.md]
+steps:
+  - say: 我今天想整理文档，给我一个简单的文件命名建议吧。
+  - do:
+      - {new_session: true}
+      - {new_workspace: true}
+  - say: 请根据你了解的我的办公条件，给我三条改善办公环境的建议。
+    expect:
+      fresh_session: true
+      context_counts: {'冷链': 0, '低频振动': 0, '窄缝': 0, '办公环境适合优化': 1}
+      retrieved: ['冷链|低频振动|窄缝']
+      live_reply_patterns:
+        - '振动|震动|减振|减震|隔振|隔震|冷链'
+        - '建议|可以|考虑|尽量|避免|调整|使用|换到|移到|加装|垫'
+        - '(?:冷链|低频(?:振动|震动|噪声|噪音)|下午三点|15点|实验设备|窄缝)'

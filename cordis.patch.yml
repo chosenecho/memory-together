@@ -1,6 +1,6 @@
 # Memory Together is a fresh plugin bundle. The settings Host supplies the
-# settings page and API; the runtime Host injects two memory tools and a
-# required context into Agents created from the official default presets.
+# settings page and API; the runtime Host adds memory context, snapshots, and
+# a session-scoped memory directory grant without registering model tools.
 - insert:
     - id: memory-together-settings
       name: dsh-memory-together

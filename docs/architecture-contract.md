@@ -1,6 +1,6 @@
 # Memory Together 内部实现契约
 
-本文件供实现子任务共享，记录模块边界、字段名和跨文件约定。产品行为以 [implementation-plan.md](implementation-plan.md) 为准。
+> 旧版记录，仅供追溯。现行设计见[产品需求](PRD.md)、[架构](architecture.md)、[界面](ui-design.md)和[测试与验收](testing.md)。
 
 ## 数据目录与状态
 

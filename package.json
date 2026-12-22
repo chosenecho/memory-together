@@ -17,10 +17,12 @@
     "index.mjs",
     "runtime.mjs",
     "memory-store.mjs",
-    "memory-tools.mjs",
+    "snapshots.mjs",
     "guidance.md",
     "client.js",
-    "docs/product-design.md",
+    "docs/PRD.md",
+    "docs/architecture.md",
+    "docs/ui-design.md",
     "docs/testing.md"
   ],
   "dsh": {
@@ -36,14 +38,16 @@
     }
   },
   "scripts": {
-    "test": "node --test *.test.mjs"
+    "test": "node --test *.test.mjs",
+    "check": "node tests/check-plugin.mjs",
+    "test:host": "python -B testkit/tt.py test"
   },
   "engines": {
     "node": ">=24",
     "dsh": ">=0.3.0-rc.4"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2"
+    "@deepseek-ai/dsh-atomic-write": "^0.3.0-rc.4"
   },
   "license": "MIT",
   "repository": "github:ChosenEcho/memory-together",

@@ -1,18 +1,11 @@
 id: memory-together-minimal
-title: Memory Together 在官方极简模式保留官方角色并注入两个记忆工具
+level: L3
+title: Memory Together 在官方极简模式保留官方角色
 plugins: [memory-together]
 covers: [MT-08]
 preset: 极简模式
 steps:
-  - say: 请读取我的兴趣记忆文件。
-    script:
-      - tool: memory_recall
-        args: {path: interests.md}
+  - say: 你好，请简单打个招呼。
     expect:
       system_counts: {"You are a helpful software engineer assistant.": 1, "你是「一起探索」的智能伙伴": 0}
-      offered: [memory_recall, memory_write]
-      tools:
-        - name: memory_recall
-          args: {path: interests.md}
-          result_contains: ['"ok":true', 'Interests and desires', 'No entries yet.']
-
+      no_tools: true

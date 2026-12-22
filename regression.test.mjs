@@ -1,0 +1,298 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs/promises'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {createHash} from 'node:crypto'
+import {MemoryStore,setMemoryEnabled,isMemoryEnabled} from './memory-store.mjs'
+import {SnapshotStore} from './snapshots.mjs'
+
+async function fixture(t, options={}) {
+  const env={DSH_HOME:await fs.mkdtemp(join(tmpdir(),'memory-review-'))}
+  t.after(()=>fs.rm(env.DSH_HOME,{recursive:true,force:true}))
+  const store=new MemoryStore({env})
+  store.ensure()
+  const ops={...fs,writeFileAtomic:fs.writeFile,withFileLock:(_,fn)=>fn()}
+  const s=new SnapshotStore({env,store,fileOps:ops,...options})
+  const file=name=>join(store.root,name)
+  async function capture(){
+    const result=await s.capture()
+    assert.ok(result.ok,result.message)
+    return result.id
+  }
+  return {env,store,s,file,ops,capture}
+}
+
+test('M-A transient prune failure preserves exclusive blobs and recoverable manifests',async t=>{
+  const {s,ops,file,capture}=await fixture(t)
+  await fs.writeFile(file('one.md'),'exclusive')
+  const id=await capture()
+  await fs.unlink(file('one.md'))
+  await capture()
+  let fail=true
+  ops.readFile=async(p,...args)=>{
+    if(fail && p.endsWith(id+'.json')){fail=false;throw Error('EIO')}
+    return fs.readFile(p,...args)
+  }
+  await s.prune(ops)
+  assert.equal(fail,false)
+  assert.equal((await s.list()).items.length,2)
+  assert.ok((await s.restore(id)).ok)
+  assert.equal(await fs.readFile(file('one.md'),'utf8'),'exclusive')
+})
+
+test('M-A unreadable latest cannot silently duplicate a capture or present empty history',async t=>{
+  const {s,ops,capture}=await fixture(t)
+  const id=await capture()
+  ops.readFile=async(p,...args)=>{if(p.endsWith('.json')) throw Error('EIO');return fs.readFile(p,...args)}
+  const list=await s.list(), result=await s.capture()
+  ops.readFile=fs.readFile
+  assert.equal(list.ok,false)
+  assert.equal(result.ok,false)
+  assert.equal(await capture(),id)
+  assert.equal((await s.list()).items.length,1)
+})
+
+test('M-C single restore preserves every unrelated byte and file identity, whole restore preserves original encoding',async t=>{
+  const {file,capture,s,store}=await fixture(t)
+  const root=file('interests.md')
+  const original='\uFEFF'+(await fs.readFile(root,'utf8')).replace(/\r?\n/g,'\r\n')
+  await fs.writeFile(root,original)
+  await fs.writeFile(file('test.md'),'old')
+  await fs.writeFile(file('other.md'),'\uFEFFuntouched\r\n')
+  const id=await capture()
+  await fs.writeFile(file('.hidden'),'local')
+  await fs.writeFile(file('test.md'),'new')
+  async function others(){
+    const rows=[]
+    for(const name of (await fs.readdir(store.root)).sort()) if(name!=='test.md'){
+      rows.push([name,(await fs.stat(file(name),{bigint:true})).ino,await fs.readFile(file(name))])
+    }
+    return rows
+  }
+  const before=await others()
+  assert.ok((await s.restore(id,{path:'test.md'})).ok)
+  assert.equal(await fs.readFile(file('test.md'),'utf8'),'old')
+  assert.deepEqual(await others(),before)
+  await fs.writeFile(root,original.slice(1))
+  assert.ok((await s.restore(id)).ok)
+  assert.equal(await fs.readFile(root,'utf8'),original)
+})
+
+for(const path of ['long.md',undefined]) test('M-D native long Markdown roundtrip '+(path||'all'),async t=>{
+  const {file,capture,s}=await fixture(t)
+  const text='a'.repeat(32001)+'[old](missing.md)'
+  await fs.writeFile(file('long.md'),text)
+  const id=await capture()
+  await fs.writeFile(file('long.md'),'short')
+  const result=await s.restore(id,{path})
+  assert.ok(result.ok,result.error)
+  assert.equal(await fs.readFile(file('long.md'),'utf8'),text)
+})
+
+for(const enabled of [true,false]) for(const path of [undefined,'identity.md']) test('failed backup leaves missing root absent '+enabled+' '+path, async t=>{
+  const {s,env,ops,capture,file}=await fixture(t)
+  setMemoryEnabled(enabled,env)
+  const id=await capture()
+  await fs.unlink(file('identity.md'))
+  ops.writeFileAtomic=async()=>{throw Error('full')}
+  assert.equal((await s.restore(id,{path})).error,'capture_failed')
+  await assert.rejects(fs.stat(file('identity.md')),{code:'ENOENT'})
+  assert.equal(isMemoryEnabled(env),enabled)
+})
+
+test('same millisecond commits, deletions, isolated history and homes',async t=>{
+  const ids=['z','y','x','w','v']
+  const {capture,s,file,store,env}=await fixture(t,{now:()=>1000,random:()=>ids.shift()})
+  const other=await fixture(t)
+  setMemoryEnabled(false,env)
+  assert.equal(isMemoryEnabled(other.env),true)
+  const base=await capture()
+  await fs.writeFile(file('extra.md'),'exclusivephrase')
+  const first=await capture()
+  await fs.writeFile(file('extra.md'),'replacement')
+  const second=await capture()
+  await fs.unlink(file('extra.md'))
+  const last=await capture()
+  assert.notEqual(last,base)
+  assert.equal(await capture(),last)
+  assert.deepEqual(store.recall({query:'exclusivephrase'}).results,[])
+  assert.deepEqual((await other.s.list()).items,[])
+  const items=(await s.list()).items
+  assert.equal(items.length,4)
+  const roots=items.find(m=>m.id===base).files
+  assert.equal(roots.length,9)
+  assert.deepEqual(items.find(m=>m.id===last).files,roots)
+  for(const [id,content] of [[first,'exclusivephrase'],[second,'replacement']]){
+    const files=items.find(m=>m.id===id).files
+    assert.deepEqual(files.filter(f=>f.path!=='extra.md'),roots)
+    assert.equal(files.length,10)
+    assert.equal((await s.read(id,'extra.md')).content,content)
+  }
+})
+
+test('precise retention boundaries, distinct buckets and shared blob ownership',async t=>{
+  const day=86400000,hour=day/24,now=Date.UTC(2026,5,18,17,45)
+  const {s,ops}=await fixture(t,{now:()=>now})
+  await s.ensure(ops)
+  const sha=x=>createHash('sha256').update(x).digest('hex')
+  const keep=[]
+  for(const [days,gap,next] of [[1,hour/2,hour],[7,2*hour,day],[30,day,7*day],[365,8*day,31*day]]){
+    const at=now-days*day
+    for(const [suffix,time] of [['before',at+1],['exact',at],['same',at-gap],['next',at-next]]){
+      const id=days+suffix
+      if(suffix!=='same') keep.push(id)
+      const files=[]
+      for(const content of [id,'shared']){
+        await fs.writeFile(join(s.dir,'files',sha(content)),content)
+        files.push({path:files.length?'b.md':'a.md',sha256:sha(content),size:content.length})
+      }
+      await fs.writeFile(join(s.dir,'manifests',id+'.json'),JSON.stringify({id,version:1,createdAt:time,files,filesDigest:sha(JSON.stringify(files))}))
+    }
+  }
+  await s.prune(ops)
+  assert.deepEqual((await s.list()).items.map(m=>m.id).sort(),keep.sort())
+  assert.deepEqual((await fs.readdir(join(s.dir,'files'))).sort(),[...keep,'shared'].map(sha).sort())
+})
+
+for(const path of [undefined,'note.md']) test('late disk edit during backup prevents stale restore '+path,async t=>{
+  const {s,file,ops,capture}=await fixture(t)
+  await fs.writeFile(file('note.md'),'first')
+  const id=await capture()
+  await fs.writeFile(file('note.md'),'second')
+  ops.writeFileAtomic=async(target,...args)=>{
+    await fs.writeFile(target,...args)
+    if(target.endsWith('.json')) await fs.writeFile(file('note.md'),'third')
+  }
+  const result=await s.restore(id,{path})
+  assert.equal(result.ok,false)
+  assert.equal(await fs.readFile(file('note.md'),'utf8'),'third')
+})
+
+test('old history remains usable when a different manifest is malformed',async t=>{
+  const {s,file,capture}=await fixture(t)
+  const id=await capture()
+  await fs.writeFile(file('note.md'),'other')
+  const bad=await capture()
+  await fs.writeFile(join(s.dir,'manifests',bad+'.json'),'{')
+  const list=await s.list()
+  assert.ok(list.ok)
+  assert.equal(list.partial,true)
+  assert.deepEqual(list.items.map(m=>m.id),[id])
+  assert.equal((await s.read(id,'identity.md')).ok,true)
+})
+
+test('search locates a child by its filename even when the body lacks the term',async t=>{
+  const {file,store}=await fixture(t)
+  await fs.writeFile(file('pianist.md'),'other text')
+  const result=store.recall({query:'pianist'})
+  assert.deepEqual(result.results.map(item=>item.path),['pianist.md'])
+  assert.match(result.results[0].snippet,/pianist/)
+})
+
+for (const phase of ['displaced','committed']) test('interrupted clear recovers history and memory together at '+phase,async t=>{
+  const {store,env,ops,capture,file}=await fixture(t)
+  await fs.writeFile(file('experience.md'),'example')
+  const id=await capture()
+  const crashing=new MemoryStore({env,hooks:{crashAt:step=>step===phase}})
+  const snapshots=new SnapshotStore({env,store:crashing,fileOps:ops})
+  const result=await snapshots.clearAll()
+  assert.equal(result.ok,false)
+  store.ensure()
+  const committed=phase==='committed'
+  assert.equal(store.readActive('experience.md').ok,!committed)
+  assert.deepEqual((await snapshots.list()).items.map(m=>m.id),committed?[]:[id])
+  assert.deepEqual((await fs.readdir(store.dataDir)).filter(n=>n.startsWith('snapshots.deleting-')),[])
+})
+
+test('a syntactically valid but truncated manifest cannot clear the library or lose blobs',async t=>{
+  const {store,s,ops,capture}=await fixture(t)
+  const id=await capture()
+  const before=store.snapshotFiles()
+  const manifest=join(s.dir,'manifests',id+'.json')
+  const original=JSON.parse(await fs.readFile(manifest))
+  await fs.writeFile(manifest,JSON.stringify({...original,files:[]}))
+  await s.prune(ops)
+  assert.equal((await fs.readdir(join(s.dir,'files'))).length,new Set(original.files.map(f=>f.sha256)).size)
+  assert.equal((await s.restore(id)).ok,false)
+  assert.deepEqual(store.snapshotFiles(),before)
+})
+
+test('explicit empty file target never selects whole library',async t=>{
+  const {capture,file,s}=await fixture(t)
+  const id=await capture()
+  await fs.writeFile(file('new.md'),'new')
+  assert.equal((await s.restore(id,{path:''})).ok,false)
+  assert.equal(await fs.readFile(file('new.md'),'utf8'),'new')
+})
+
+test('nested child named MEMORY.md can be captured, read and restored',async t=>{
+  const {file,s,capture}=await fixture(t)
+  await fs.mkdir(file('journal'))
+  const path='journal/MEMORY.md'
+  await fs.writeFile(file(path),'content')
+  const id=await capture()
+  await fs.unlink(file(path))
+  assert.equal((await s.read(id,path)).content,'content')
+  assert.ok((await s.restore(id,{path})).ok)
+  assert.equal(await fs.readFile(file(path),'utf8'),'content')
+})
+
+test('native mixed-case Markdown extension stays visible and recoverable',async t=>{
+  const {s,file,capture,store}=await fixture(t)
+  const id=await capture()
+  await fs.writeFile(file('EXTRA.MD'),'native note')
+  assert.equal(store.readActive('EXTRA.MD').content,'native note')
+  assert.ok((await s.restore(id)).ok)
+  const backup=(await s.list()).items.find(m=>m.id!==id)
+  assert.ok(backup)
+  assert.equal((await s.read(backup.id,'EXTRA.MD')).content,'native note')
+  assert.ok((await s.restore(backup.id)).ok)
+  assert.equal(await fs.readFile(file('EXTRA.MD'),'utf8'),'native note')
+})
+
+test('unreadable committed journal cannot resurrect cleared personal data',async t=>{
+  const {store,env,ops,capture,file}=await fixture(t)
+  await fs.writeFile(file('private.md'),'old')
+  await capture()
+  const crashing=new MemoryStore({env,hooks:{crashAt:phase=>phase==='committed'}})
+  const snapshots=new SnapshotStore({env,store:crashing,fileOps:ops})
+  assert.equal((await snapshots.clearAll()).ok,false)
+  const entries=await fs.readdir(store.journalRoot)
+  assert.equal(entries.length,1)
+  const marker=join(store.journalRoot,entries[0],'manifest.json')
+  const committed=await fs.readFile(marker)
+  await fs.writeFile(marker,'{')
+  assert.throws(()=>store.ensure(),{code:'recovery_failed'})
+  await assert.rejects(fs.stat(file('private.md')),{code:'ENOENT'})
+  await fs.writeFile(marker,committed)
+  store.ensure()
+  assert.equal(store.summary().totalChars,0)
+  assert.deepEqual((await snapshots.list()).items,[])
+})
+
+for (const shape of ['empty', 'truncated']) {
+  for (const action of ['prune', 'restore']) test('digestless '+shape+' manifest blocks '+action, async t => {
+    const { store, s, ops, file, capture } = await fixture(t)
+    await fs.writeFile(file('zzz.md'), 'only in the first snapshot')
+    const id = await capture()
+    await fs.writeFile(file('zzz.md'), 'current')
+    await capture()
+    const before = store.snapshotFiles()
+    const manifest = join(s.dir, 'manifests', id+'.json')
+    const row = JSON.parse(await fs.readFile(manifest))
+    const blob = row.files.find(f => f.path === 'zzz.md').sha256
+    delete row.filesDigest
+    row.files = shape === 'empty' ? [] : row.files.filter(f => f.path !== 'zzz.md')
+    await fs.writeFile(manifest, JSON.stringify(row))
+    if (action === 'prune') {
+      await s.prune(ops)
+      assert.equal(await fs.readFile(join(s.dir, 'files', blob), 'utf8'), 'only in the first snapshot')
+    } else {
+      const result = await s.restore(id)
+      assert.equal(result.error, 'snapshot_corrupt')
+      assert.deepEqual(store.snapshotFiles(), before)
+    }
+    assert.equal((await s.list()).partial, true)
+  })
+}
