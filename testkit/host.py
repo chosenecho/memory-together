@@ -83,6 +83,11 @@ class Host:
         modules = self.profile / 'node_modules'
         modules.mkdir(parents=True)
         self.work.mkdir(parents=True)
+        if platform.system() == 'Linux':
+            # DSH rejects the HOME fallback returned by xdg-user-dir in an empty profile.
+            config = self.home / '.config'
+            config.mkdir(exist_ok=True)
+            (config / 'user-dirs.dirs').write_text('XDG_DOCUMENTS_DIR="$HOME/Documents"\n', encoding='utf8')
         self.tmp.mkdir(parents=True)
         link_dir(modules / '@deepseek-ai', runtime.dsh_dir(self.cfg) / 'node_modules' / '@deepseek-ai')
         bundles, deps = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'], {}

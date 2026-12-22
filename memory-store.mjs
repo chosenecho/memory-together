@@ -838,6 +838,10 @@ function reservedAncestorKind(segments) {
   return null
 }
 
+function symlinkPathError(rawPath) {
+  return new MemoryError('invalid_path', `Memory path "${rawPath}" contains a symbolic link.`, { reason: 'symlink', path: rawPath })
+}
+
 function protectedRootError(rawPath, verb, canonical) {
   return new MemoryError(
     'invalid_path',

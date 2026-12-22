@@ -175,6 +175,11 @@ class Session:
             try:
                 if notice.count() and notice.first.is_visible(timeout=500) and notice.first.is_enabled(timeout=500):
                     notice.first.click(timeout=2000)
+                    # The default workspace can already be visible behind the notice.
+                    # Let the session composer remount before filling the first message.
+                    expect(notice.first).to_be_hidden(timeout=5000)
+                    page.wait_for_timeout(300)
+                    continue
             except PlaywrightTimeoutError:
                 pass
             try:

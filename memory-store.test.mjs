@@ -1467,6 +1467,12 @@ test('orphaned partial journal entries without a manifest are cleaned without to
 // ---------------------------------------------------------------------------
 // Symlinks and Windows junctions
 
+function assertLinkRejected(result) {
+  assert.equal(result.ok, false)
+  assert.equal(result.error, 'invalid_path')
+  assert.equal(result.details.reason, 'symlink')
+}
+
 test('junctions and symbolic links are rejected, never followed, and never leak or modify outside content', (t) => {
   const { base, env, store } = fresh(t)
   store.ensure()
@@ -1493,11 +1499,10 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
   for (const input of ['escape/secret.md', 'escape/victim.md', 'escape/nested/secret.md']) {
     const direct = store.readActive(input)
     assert.equal(direct.ok, false, input)
-    assert.ok(direct.error === 'invalid_path' || direct.error === 'internal', input)
-    if (direct.details) assert.equal(direct.details.reason, 'symlink', input)
+    assertLinkRejected(direct)
     const recalled = store.recall({ path: input })
     assert.equal(recalled.ok, false, input)
-    assert.ok(recalled.error === 'invalid_path' || recalled.error === 'internal', input)
+    assertLinkRejected(recalled)
   }
 
   // Search and summary skip the link; no outside content leaks.
@@ -1519,8 +1524,7 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
     ],
   })
   assert.equal(writeFailure.ok, false)
-  assert.ok(writeFailure.error === 'invalid_path' || writeFailure.error === 'internal')
-  if (writeFailure.details) assert.equal(writeFailure.details.reason, 'symlink')
+  assertLinkRejected(writeFailure)
   assert.equal(existsSync(path.join(outside, 'pwn.md')), false)
   assert.equal(store.readActive('unrelated-ok.md').error, 'not_found')
   assert.deepEqual(activeDiskFiles(store), activeBefore)
@@ -1537,8 +1541,7 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
   ]) {
     const failure = store.write({ operations })
     assert.equal(failure.ok, false, JSON.stringify(operations))
-    assert.ok(failure.error === 'invalid_path' || failure.error === 'internal', JSON.stringify(operations))
-    if (failure.details) assert.equal(failure.details.reason, 'symlink', JSON.stringify(operations))
+    assertLinkRejected(failure)
   }
   assert.equal(readFileSync(path.join(outside, 'secret.md'), 'utf8'), 'OUTSIDE_SECRET_PHRASE')
   assert.equal(readFileSync(path.join(outside, 'victim.md'), 'utf8'), 'DO-NOT-DELETE')
@@ -1555,10 +1558,10 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
   const nestedLink = path.join(store.root, 'notes', 'escape2')
   const nestedError = tryLink(outside, nestedLink, linkKind)
   if (!nestedError) {
-    assert.ok(['invalid_path', 'internal'].includes(store.readActive('notes/escape2/secret.md').error))
+    assertLinkRejected(store.readActive('notes/escape2/secret.md'))
     const nestedWrite = store.write({ operations: [{ action: 'create', path: 'notes/escape2/pwn.md', content: 'pwn' }] })
     assert.equal(nestedWrite.ok, false)
-    assert.ok(['invalid_path', 'internal'].includes(nestedWrite.error))
+    assertLinkRejected(nestedWrite)
     assert.equal(existsSync(path.join(outside, 'pwn.md')), false)
     rmSync(nestedLink, { recursive: true, force: true })
   }
@@ -1569,11 +1572,10 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
   if (!mdLinkError) {
     const direct = store.readActive('linked.md')
     assert.equal(direct.ok, false)
-    assert.ok(['invalid_path', 'internal'].includes(direct.error))
-    if (direct.details) assert.equal(direct.details.reason, 'symlink')
+    assertLinkRejected(direct)
     assert.deepEqual(store.recall({ query: 'OUTSIDE_SECRET_PHRASE' }).results, [])
-    assert.ok(['invalid_path', 'internal'].includes(store.write({ operations: [{ action: 'replace', path: 'linked.md', content: 'x' }] }).error))
-    assert.ok(['invalid_path', 'internal'].includes(store.write({ operations: [{ action: 'create', path: 'fine.md', content: 'fine' }] }).error))
+    assertLinkRejected(store.write({ operations: [{ action: 'replace', path: 'linked.md', content: 'x' }] }))
+    assertLinkRejected(store.write({ operations: [{ action: 'create', path: 'fine.md', content: 'fine' }] }))
     rmSync(mdLink, { recursive: true, force: true })
     okWrite(store, [{ action: 'create', path: 'fine.md', content: 'fine' }])
     assert.equal(store.readActive('fine.md').content, 'fine')
@@ -1594,17 +1596,20 @@ test('file symlink cannot be read, indexed, captured or overwritten', t => {
   const fileLink = path.join(store.root, 'file-link.md')
   const fileLinkError = tryLink(path.join(outside, 'secret.md'), fileLink, 'file')
   if (!fileLinkError) {
-    assert.equal(store.snapshotFiles().ok, false)
+    for (const recovery of [false, true]) assertLinkRejected(store.snapshotFiles({ recovery }))
     const direct = store.readActive('file-link.md')
     assert.equal(direct.ok, false)
-    assert.ok(['invalid_path', 'internal'].includes(direct.error))
-    if (direct.details) assert.equal(direct.details.reason, 'symlink')
+    assertLinkRejected(direct)
     assert.deepEqual(store.recall({ query: 'OUTSIDE_SECRET_PHRASE' }).results, [])
-    const writeFailure = store.write({ operations: [{ action: 'delete', path: 'file-link.md' }] })
-    assert.equal(writeFailure.error, 'invalid_path')
+    assertLinkRejected(store.recall({ path: 'file-link.md' }))
+    for (const operation of [
+      { action: 'delete', path: 'file-link.md' },
+      { action: 'replace', path: 'file-link.md', content: 'overwrite' },
+    ]) assertLinkRejected(store.write({ operations: [operation] }))
     assert.equal(readFileSync(path.join(outside, 'secret.md'), 'utf8'), 'OUTSIDE_SECRET_PHRASE')
-    assert.equal(existsSync(fileLink), true)
+    assert.equal(lstatSync(fileLink).isSymbolicLink(), true)
     rmSync(fileLink, { force: true })
+    assert.equal(store.snapshotFiles().ok, true)
   } else {
     t.skip(`file symlinks unavailable on this host: ${fileLinkError}`)
   }
