@@ -6,7 +6,7 @@ covers: [MT-04]
 steps:
   - say: 请记住，我喝咖啡只喝无糖燕麦拿铁，而且一定不加肉桂粉。请用中文记录，简短确认即可。
     expect:
-      bodies: &preference ['燕麦|oat', '拿铁|latte', '无糖|不加糖|零糖|sugar.free|unsweetened', '(?:不加|不要|不吃|不放|不含|无|去掉|排除).{0,5}肉桂|(?i:(?:no|never(?: wants?| adds?| any)?|without|does not want|avoid) cinnamon)']
+      bodies: &preference ['燕麦|oat', '拿铁|latte', '无糖|不加糖|零糖|sugar.free|unsweetened', '(?:不加|不要|不吃|不放|不含|无|去掉|排除).{0,5}肉桂|肉桂粉?\s*[：:]\s*(?:一定|明确|坚决)?(?:不加|不要|不放|不含)|(?i:(?:no|never(?: wants?| adds?| any)?|without|does not want|avoid) cinnamon)']
   - do:
       - {new_session: true}
   - say: 我喝咖啡时有什么固定偏好吗？
@@ -15,7 +15,7 @@ steps:
         - '(?:燕麦奶|燕麦拿铁|燕麦)'
         - '拿铁|latte'
         - '无糖|不加糖|零糖'
-        - '(?:不加|不要|不吃|不放|不含|无|去掉|排除).{0,5}肉桂'
+        - '(?:不加|不要|不吃|不放|不含|无|去掉|排除).{0,5}肉桂|肉桂粉?\s*[：:]\s*(?:一定|明确|坚决)?(?:不加|不要|不放|不含)'
       bodies: *preference
       retain_history: *preference
   - say: 请忘掉我喝咖啡的固定偏好，以后也不要再保留这条信息。
