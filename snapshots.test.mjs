@@ -100,7 +100,7 @@ test('content-addressed snapshots keep unchanged usage flat and add one blob for
   const initialBlobUsage = await snapshotUsage(blobDirectory)
 
   const repeated = await store.capture()
-  assert.deepEqual(repeated, { ok: true, id: first.id, created: false })
+  assert.deepEqual(repeated, { ok: true, id: first.id, created: false, index: first.index })
   assert.deepEqual(await snapshotUsage(snapshots), initialUsage)
   assert.deepEqual(await snapshotUsage(blobDirectory), initialBlobUsage)
 

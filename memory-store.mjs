@@ -29,7 +29,7 @@ import { EventEmitter } from 'node:events'
 // ---------------------------------------------------------------------------
 // Public constants
 
-export const DEFAULT_DESCRIPTION = 'No entries yet.'
+export const DEFAULT_DESCRIPTION = ''
 
 export const ROOTS = Object.freeze([
   Object.freeze({ path: 'material.md', name: 'Material living conditions', description: DEFAULT_DESCRIPTION }),
@@ -266,84 +266,135 @@ export function setMemoryEnabled(enabled, env = process.env) {
 // ---------------------------------------------------------------------------
 // Root document format and generated index
 
-function serializeRoot(root) {
-  return `---\nname: ${JSON.stringify(root.name)}\ndescription: ${JSON.stringify(root.description)}\n---\n\n${root.body}`
-}
-
-function rootFormatError(relPath, detail) {
-  return new MemoryError(
-    'invalid_root_file',
-    `Root memory file "${relPath}" is not in the expected format: ${detail}`,
-    { path: relPath },
-  )
-}
-
-function parseRootDocument(relPath, source) {
-  let text = typeof source === 'string' ? source : ''
-  if (text.startsWith('\uFEFF')) text = text.slice(1)
-  const lines = text.split('\n')
-  // Tolerate CRLF in the four header lines without altering body line endings.
-  const head = index => (lines[index] ?? '').replace(/\r$/, '')
-  if (head(0) !== '---') throw rootFormatError(relPath, 'the first line must be "---".')
-  if (!lines[1] || !head(1).startsWith('name: ')) {
-    throw rootFormatError(relPath, 'the second line must be `name: "<JSON string>"`.')
-  }
-  if (!lines[2] || !head(2).startsWith('description: ')) {
-    throw rootFormatError(relPath, 'the third line must be `description: "<JSON string>"`.')
-  }
-  if (head(3) !== '---') throw rootFormatError(relPath, 'the front matter must close with "---".')
-  if (lines.length < 5 || head(4) !== '') {
-    throw rootFormatError(relPath, 'the closing "---" must be followed by a blank line and the body.')
-  }
-  let name
-  let description
-  try {
-    name = JSON.parse(head(1).slice('name: '.length))
-  } catch {
-    throw rootFormatError(relPath, '`name` is not a valid JSON string.')
-  }
-  try {
-    description = JSON.parse(head(2).slice('description: '.length))
-  } catch {
-    throw rootFormatError(relPath, '`description` is not a valid JSON string.')
-  }
-  if (typeof name !== 'string' || typeof description !== 'string') {
-    throw rootFormatError(relPath, '`name` and `description` must both be JSON strings.')
-  }
-  return { name, description, body: lines.slice(5).join('\n') }
-}
-
-function generateIndexFromRoots(roots) {
-  const lines = ROOTS.map((root) => {
-    const value = roots instanceof Map ? roots.get(root.path) : roots[root.path]
-    return `- [${value.name}](${root.path}) — ${value.description}`
-  })
-  return `${lines.join('\n')}\n`
-}
-
-function indexEntryLength(name, rootPath, description) {
-  return codePointLength(`- [${name}](${rootPath}) — ${description}`)
-}
-
-function indexTooLongError(roots, index) {
-  const entries = ROOTS.map((definition, order) => {
-    const root = roots.get(definition.path)
-    return {
-      path: definition.path,
-      name: root.name,
-      description: root.description,
-      length: indexEntryLength(root.name, definition.path, root.description),
-      order,
+// Only the two optional opening lines participate in the index. Keep the
+// original text separate: rendering and indexing are never write operations.
+export function parseRootDocument(relPath, source) {
+  const topic = ROOTS.find(item => item.path === relPath)
+  if (!topic) return { body: source }
+  const original = source.replace(/^\uFEFF/, '').split(/(?<=\n)|(?<=\r)(?!\n)/)
+  const lines = original.map(line => line.replace(/[\r\n]+$/, ''))
+  let i = 0
+  const skipBlank = () => { while (i < lines.length && !lines[i].trim()) i++ }
+  skipBlank()
+  let name = topic.name, description = ''
+  const title = /^#[ \t]+(.*)$/u.exec(lines[i] ?? '')
+  if (title) {
+    const value = title[1].trim()
+    if (value && codePointLength(value) <= LIMITS.name && !CONTROL_RE.test(value)) {
+      name = value
+      original[i] = ''
     }
+    i++
+    skipBlank()
+  }
+  const quote = /^>[ \t]+(.*)$/u.exec(lines[i] ?? '')
+  if (quote && !lines[i + 1]?.trim()) {
+    const value = quote[1].trim()
+    if (value && codePointLength(value) <= LIMITS.description && !CONTROL_RE.test(value)) {
+      description = value
+      original[i] = ''
+    }
+  }
+  const body = original.join('').replace(/^(?:[ \t]*(?:\r\n?|\n))+/, '')
+  return { name, description, body }
+}
+
+function serializeRoot(root) {
+  if (root.source !== undefined) {
+    const old = parseRootDocument(root.path, root.source)
+    if (old.name === root.name && old.description === root.description && old.body === root.body) return root.source
+  }
+  if (!root.body && !root.description && !root.path && !root.issue) return ''
+  const header = '# ' + root.name + (root.description ? '\n\n> ' + root.description : '')
+  return header + '\n\n' + root.body
+}
+
+// Classify only the files already collected. Never follow links on disk.
+function topicIndex(roots, files, incomplete = false) {
+  const linkedPaths = new Map()
+  const owned = new Set()
+  const topics = ROOTS.map(({ path }) => {
+    const root = roots.get(path)
+    const queue = new Set([path])
+    const prefix = path.slice(0, -3) + '/'
+    for (const file of files.keys()) if (file.startsWith(prefix)) queue.add(file)
+    let unknown = incomplete || root.issue === 'unreadable'
+    let linked = false
+    for (const file of queue) {
+      const entry = roots.get(file)
+      if (entry?.issue || (!entry && !files.has(file))) {
+        if (file !== path) unknown = true
+        continue
+      }
+      const source = entry ? entry.source ?? serializeRoot(entry) : files.get(file)
+      if (file !== path && (entry ? entry.description || entry.body.trim() : source.trim())) linked = true
+      if (!entry) owned.add(file)
+      if (!linkedPaths.has(file)) {
+        const targets = extractMarkdownLinkTargets(source)
+          .map(t => resolveRelativeMarkdownLink(file, t)?.resolved).filter(Boolean)
+        linkedPaths.set(file, targets)
+      }
+      for (const target of linkedPaths.get(file)) queue.add(target)
+    }
+    const status = root.issue === 'missing' ? 'Missing' : unknown ? 'Unknown'
+      : root.description || root.body.trim() ? 'Has notes' : linked ? '' : 'Empty'
+    return { path, root, status, linked }
   })
-    .sort((a, b) => b.length - a.length || a.order - b.order)
-    .map(({ order, ...entry }) => entry)
-  const length = codePointLength(index)
-  return new MemoryError(
-    'index_too_long',
-    `The generated memory index is ${length} characters; the limit is ${LIMITS.index}. Shorten the name or description of these root entries (longest first): ${entries.slice(0, 5).map(entry => `${entry.path} (${entry.length})`).join(', ')}; values are never truncated.`,
-    { length, limit: LIMITS.index, entries },
-  )
+  const extra = [...files].some(([file, text]) => !owned.has(file) && text.trim())
+  const line = ({ path, root, status, linked }, summary = '') => {
+    const tags = [summary && status === 'Has notes' ? '' : status, linked && 'Linked notes'].filter(Boolean)
+    return '- [' + root.name + '](' + path + ')' + (tags.length ? ' [' + tags.join(', ') + ']' : '')
+      + (summary ? ' — ' + summary : '')
+  }
+  const lines = topics.map(t => line(t))
+  if (extra) lines.push('Other notes are searchable outside these topics.')
+  let remaining = LIMITS.index - codePointLength(lines.join('\n') + '\n')
+  for (const [i, topic] of topics.entries()) {
+    if (!topic.root.description) continue
+    const next = line(topic, topic.root.description)
+    const cost = codePointLength(next) - codePointLength(lines[i])
+    if (cost > remaining) continue
+    remaining -= cost
+    lines[i] = next
+  }
+  return { index: lines.join('\n') + '\n', occupied: new Set(topics.filter(t => t.status !== 'Empty').map(t => t.path)) }
+}
+
+export function unknownIndex() {
+  return ROOTS.map(t => '- [' + t.name + '](' + t.path + ') [Unknown]\n').join('')
+}
+
+export function indexFromFiles(files) {
+  const children = new Map(files.map(f => [f.path, f.content]))
+  const roots = new Map()
+  for (const topic of ROOTS) {
+    const source = children.get(topic.path)
+    children.delete(topic.path)
+    if (source === undefined) roots.set(topic.path, { ...topic, issue: 'missing', body: '' })
+    else {
+      try { roots.set(topic.path, { ...parseRootDocument(topic.path, source), path: topic.path, source }) }
+      catch { roots.set(topic.path, { ...topic, issue: 'unreadable', body: '' }) }
+    }
+  }
+  return topicIndex(roots, children).index
+}
+
+// Native tools can write longer documents than the structured edit API.
+// Bound raw backups by the library budget so such files remain recoverable.
+function checkSnapshotSize(file, text, total) {
+  const length = codePointLength(text)
+  if (length > LIMITS.total) throw new MemoryError('file_too_long', 'Memory file exceeds snapshot limit.', { path: file, length, limit: LIMITS.total })
+  if (total + length > LIMITS.total) throw new MemoryError('total_too_long', 'Memory library exceeds size limit.', { limit: LIMITS.total })
+  return total + length
+}
+
+function readMarkdown(target) {
+  const stat = lstatOrNull(target)
+  if (!stat || stat.isSymbolicLink() || !stat.isFile()) throw symlinkPathError(path.basename(target))
+  // UTF-8 uses at most four bytes per code point. Reject very large inputs before allocation.
+  if (stat.size > LIMITS.total * 4) throw new MemoryError('file_too_long', 'Memory file exceeds library capacity.')
+  // Reject invalid UTF-8 instead of baking replacement characters into a backup.
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(target))
 }
 
 // ---------------------------------------------------------------------------
@@ -678,6 +729,7 @@ function searchState(state, query) {
   const documents = []
   for (const definition of ROOTS) {
     const root = state.roots.get(definition.path)
+    if (root.issue) continue
     documents.push({
       path: definition.path,
       root: true,
@@ -882,7 +934,7 @@ function cloneDraft(state) {
   }
   for (const definition of ROOTS) {
     const value = state.roots.get(definition.path)
-    draft.roots.set(definition.path, { name: value.name, description: value.description, body: value.body })
+    draft.roots.set(definition.path, { ...value })
   }
   return draft
 }
@@ -991,11 +1043,7 @@ function validateDraft(draft) {
       { length: total, limit: LIMITS.total, largest: top },
     )
   }
-  const index = generateIndexFromRoots(draft.roots)
-  const indexLength = codePointLength(index)
-  if (indexLength > LIMITS.index) {
-    throw indexTooLongError(draft.roots, index)
-  }
+  const index = topicIndex(draft.roots, draft.activeFiles).index
   const dangling = findDanglingLinks(draft)
   if (dangling.length > 0) {
     const first = dangling[0]
@@ -1021,7 +1069,10 @@ function writeDraftToStage(stageDir, draft) {
   if (draft.rawRoots) {
     for (const [name, content] of draft.rawRoots) writeRel(name, content)
   } else {
-    for (const definition of ROOTS) writeRel(definition.path, serializeRoot(draft.roots.get(definition.path)))
+    for (const definition of ROOTS) {
+      const root = draft.roots.get(definition.path)
+      if (!root.issue || root.body || root.description) writeRel(definition.path, serializeRoot(root))
+    }
   }
 }
 
@@ -1053,14 +1104,13 @@ export class MemoryStore {
   // ----- lifecycle ------------------------------------------------------
 
   ensure() {
-    this._prepareForRead()
     return this.summary()
   }
 
   summary({ includeOccupancy = false } = {}) {
     this._prepareForRead()
     const state = this._scanState({ strictLinks: false })
-    const index = this._readIndexFile()
+    const index = state.index
     let totalChars = 0
     for (const definition of ROOTS) totalChars += codePointLength(state.roots.get(definition.path).body)
     for (const content of state.activeFiles.values()) totalChars += codePointLength(content)
@@ -1069,7 +1119,8 @@ export class MemoryStore {
       roots: ROOTS.map((definition) => {
         const root = state.roots.get(definition.path)
         const topic = { path: definition.path, name: root.name, description: root.description }
-        if (includeOccupancy && (root.body.trim() || [...state.activeFiles.keys()].some(p => p.startsWith(definition.path.slice(0, -3) + '/')))) {
+        if (root.issue) topic.issue = root.issue
+        if (includeOccupancy && state.occupied.has(definition.path)) {
           topic.hasContent = true
         }
         return topic
@@ -1084,22 +1135,25 @@ export class MemoryStore {
     return this._readIndexFile()
   }
 
-  // Return the complete portable file set. Root entries retain their exact
-  // on-disk document, including front matter, while child entries contain the
-  // file text as stored.
-  // A recovery backup preserves malformed headers and missing files.
-  snapshotFiles({ recovery = false } = {}) {
+  // A snapshot captures bytes independently of presentation and indexing.
+  snapshotFiles() {
     try {
-      if (recovery) this._prepareRecovery()
-      else this._prepareForRead()
+      this._prepareForRead()
       this._assertSafeTree()
-      const state = this._scanState({ strictLinks: true, raw: recovery })
+      const state = this._scanState({ raw: true })
       const files = []
-      for (const definition of ROOTS) {
-        if (recovery && !lstatOrNull(path.join(this.root, definition.path))) continue
-        files.push({ path: definition.path, content: readFileSync(path.join(this.root, definition.path), 'utf8') })
+      let total = 0
+      for (const { path: file } of ROOTS) {
+        const target = path.join(this.root, file)
+        if (!lstatOrNull(target)) continue
+        const content = readMarkdown(target)
+        total = checkSnapshotSize(file, content, total)
+        files.push({ path: file, content })
       }
-      for (const [filePath, content] of state.activeFiles) files.push({ path: filePath, content })
+      for (const [file, content] of state.activeFiles) {
+        total = checkSnapshotSize(file, content, total)
+        files.push({ path: file, content })
+      }
       files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
       return { ok: true, files }
     } catch (error) {
@@ -1115,17 +1169,19 @@ export class MemoryStore {
       const roots = new Map()
       const activeFiles = new Map()
       const activeDirs = new Set()
+      let total = 0
       for (const item of files) {
         if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.path !== 'string' || typeof item.content !== 'string') {
           throw invalidRequest('Each restored file must have string "path" and "content" fields.')
         }
+        total = checkSnapshotSize(item.path, item.content, total)
         const segments = validateRelativePath(item.path, { requireMarkdown: true })
         const reserved = reservedTopKind(segments)
         if (reserved === 'index' || reserved === null && reservedAncestorKind(segments) === 'index') throw readOnlyIndexError(item.path)
         if (reserved === 'root') {
           const canonical = ROOT_BY_LOWER.get(segments[0].toLowerCase())
           if (item.path !== canonical || roots.has(canonical)) throw invalidRequest(`Duplicate or non-canonical root file path "${item.path}".`)
-          roots.set(canonical, snapshot ? item.content : parseRootDocument(canonical, item.content))
+          roots.set(canonical, snapshot ? item.content : { ...parseRootDocument(canonical, item.content), source: item.content, path: canonical })
         } else {
           if (reservedAncestorKind(segments) === 'root') throw protectedRootError(item.path, 'used as a directory', ROOT_BY_LOWER.get(segments[0].toLowerCase()))
           if (activeOccupied({ roots, activeFiles, activeDirs }, item.path)) throw new MemoryError('conflict', `Restored path "${item.path}" conflicts with another restored file or directory.`, { path: item.path })
@@ -1154,6 +1210,12 @@ export class MemoryStore {
       const reserved = reservedTopKind(segments)
       if (reserved === 'index' || reserved === null && reservedAncestorKind(segments) === 'index') throw readOnlyIndexError(rawPath)
       if (reserved === null && reservedAncestorKind(segments) === 'root') throw protectedRootError(rawPath, 'used as a directory', ROOT_BY_LOWER.get(segments[0].toLowerCase()))
+      if (snapshot) {
+        const current = this.snapshotFiles()
+        if (!current.ok) return current
+        let total = checkSnapshotSize(rawPath, content, 0)
+        for (const file of current.files) if (file.path !== rawPath) total = checkSnapshotSize(file.path, file.content, total)
+      }
       const draft = this._scanState({ strictLinks: true, raw: snapshot })
       if (reserved === 'root') {
         const canonical = ROOT_BY_LOWER.get(segments[0].toLowerCase())
@@ -1218,48 +1280,37 @@ export class MemoryStore {
       throw new MemoryError('invalid_path', 'The memory data directory is not a real directory.', { reason: 'unsafe_directory' })
     }
     mkdirSync(this.dataDir, { recursive: true })
+    const fresh = !lstatOrNull(this.root)
     this._ensureDir(this.root, 'memory directory')
     this._ensureDir(this.journalRoot, 'journal directory')
-    if (!seed) return
-    for (const definition of ROOTS) {
-      const target = path.join(this.root, definition.path)
-      const stat = lstatOrNull(target)
-      if (!stat) {
-        writeFileAtomic(target, serializeRoot({ name: definition.name, description: definition.description, body: '' }))
-        continue
-      }
-      if (stat.isSymbolicLink() || !stat.isFile()) {
-        throw new MemoryError(
-          'invalid_path',
-          `Root memory file "${definition.path}" is missing or is not a regular file.`,
-          { reason: 'unsafe_root', path: definition.path },
-        )
-      }
+    if (seed && fresh) {
+      for (const { path: file } of ROOTS) writeFileSync(path.join(this.root, file), '', { flag: 'wx', mode: 0o600 })
     }
-
   }
 
-  _loadRootsForIndex() {
+  _loadRootsForIndex(strict = false) {
     const roots = new Map()
     for (const definition of ROOTS) {
       const target = path.join(this.root, definition.path)
-      const stat = lstatOrNull(target)
-      if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
-        throw new MemoryError('invalid_path', `Root memory file "${definition.path}" is missing or is not a regular file.`, {
-          reason: 'unsafe_root',
-          path: definition.path,
-        })
+      try {
+        const stat = lstatOrNull(target)
+        if (!stat) {
+          roots.set(definition.path, { ...definition, body: '', issue: 'missing' })
+          continue
+        }
+        if (stat.isSymbolicLink() || !stat.isFile()) throw symlinkPathError(definition.path)
+        const source = readMarkdown(target)
+        roots.set(definition.path, { ...parseRootDocument(definition.path, source), path: definition.path, source })
+      } catch (error) {
+        if (strict) throw error
+        roots.set(definition.path, { ...definition, body: '', issue: 'unreadable' })
       }
-      roots.set(definition.path, parseRootDocument(definition.path, readFileSync(target, 'utf8')))
     }
     return roots
   }
 
   _readIndexFile() {
-    const roots = this._loadRootsForIndex()
-    const index = generateIndexFromRoots(roots)
-    if (codePointLength(index) > LIMITS.index) throw indexTooLongError(roots, index)
-    return index
+    return this._scanState({ strictLinks: false }).index
   }
 
   // ----- journal recovery ----------------------------------------------
@@ -1418,7 +1469,9 @@ export class MemoryStore {
       activeDirs: new Set(),
       index: '',
     }
-    if (!raw) state.roots = this._loadRootsForIndex()
+    if (!raw) {
+      state.roots = this._loadRootsForIndex(strictLinks)
+    }
     const seenLower = new Map()
     for (const definition of ROOTS) seenLower.set(definition.path.toLowerCase(), definition.path)
     seenLower.set(INDEX_FILE.toLowerCase(), INDEX_FILE)
@@ -1427,7 +1480,7 @@ export class MemoryStore {
       try {
         entries = readdirSync(absoluteDir, { withFileTypes: true })
       } catch (error) {
-        if (error && error.code === 'ENOENT') return
+        if (!strictLinks) { state.partial = true; return }
         throw error
       }
       entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
@@ -1441,17 +1494,29 @@ export class MemoryStore {
         if (name.startsWith('.')) continue
         const rel = relativeDir ? `${relativeDir}/${name}` : name
         const absolute = path.join(absoluteDir, name)
-        const stat = lstatOrNull(absolute)
-        if (!stat) continue
+        let stat
+        try { stat = lstatOrNull(absolute) } catch (error) {
+          if (strictLinks) throw error
+          state.partial = true
+          continue
+        }
+        if (!stat) {
+          if (strictLinks) throw new MemoryError('busy', 'A file disappeared during collection.')
+          state.partial = true
+          continue
+        }
         if (entry.isSymbolicLink() || stat.isSymbolicLink()) {
           if (strictLinks) throw symlinkPathError(rel)
+          state.partial = true
           continue
         }
         if (stat.isDirectory()) {
           let valid = true
           try {
             validateRelativePath(rel, { requireMarkdown: false })
-          } catch {
+          } catch (error) {
+            if (raw) throw error
+            state.partial = true
             valid = false
           }
           if (!valid) continue
@@ -1475,7 +1540,9 @@ export class MemoryStore {
         let valid = true
         try {
           validateRelativePath(rel, { requireMarkdown: true })
-        } catch {
+        } catch (error) {
+          if (raw) throw error
+          state.partial = true
           valid = false
         }
         if (!valid) continue
@@ -1490,11 +1557,17 @@ export class MemoryStore {
           continue
         }
         seenLower.set(lower, rel)
-        state.activeFiles.set(rel, readFileSync(absolute, 'utf8'))
+        try { state.activeFiles.set(rel, readMarkdown(absolute)) } catch (error) {
+          if (strictLinks) throw error
+          state.partial = true
+        }
       }
     }
     walkActive(this.root, '')
-    if (!raw) state.index = generateIndexFromRoots(state.roots)
+    if (!raw) {
+      Object.assign(state, topicIndex(state.roots, state.activeFiles, state.partial))
+      state.partial ||= [...state.roots.values()].some(root => root.issue)
+    }
     return state
   }
 
@@ -1539,7 +1612,7 @@ export class MemoryStore {
       this._prepareForRead()
       const normalized = normalizeReadPath(rawPath)
       const absolute = this._resolveActiveFile(normalized.segments, normalized.path)
-      const raw = readFileSync(absolute, 'utf8')
+      const raw = readMarkdown(absolute)
       const version = sha256(raw)
       if (normalized.isRoot) {
         const parsed = parseRootDocument(normalized.path, raw)
@@ -1640,6 +1713,7 @@ export class MemoryStore {
         return item
       })
       const result = { ok: true, query, results: page }
+      if (state.partial) result.partial = true
       if (offset + page.length < hits.length) {
         result.nextCursor = encodeCursor({ v: 1, k: 'search', query, offset: offset + page.length, digest })
       }

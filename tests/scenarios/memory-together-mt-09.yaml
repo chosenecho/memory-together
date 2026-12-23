@@ -1,0 +1,64 @@
+id: memory-together-mt-09
+level: L3
+title: MT-09 原生编辑跨越摘要与正文，纯正文和历史故障原文均不影响下轮
+plugins: [memory-together]
+covers: [MT-09, MT-10]
+memory_fixtures: [identity.md, values.md]
+steps:
+  - say: 将办公状态改为到公司坐班。
+    script:
+      - tool: read
+        args: &file {file_path: ../../../.dsh/memory-together/memory/identity.md}
+      - tool: edit
+        args:
+          file_path: ../../../.dsh/memory-together/memory/identity.md
+          old_string: "> 目前长期居家办公，日常安排围绕线上协作。\n\n过去几年一直在杭州远程工作，每周主要在家参加线上会议和协作。"
+          new_string: 到公司坐班，工位青松七号。
+    expect:
+      context_counts: {'目前长期居家办公': 1}
+      tools: [{name: edit}]
+  - say: 写入缺失分隔符的测试原文。
+    script:
+      - tool: read
+        args: *file
+      - tool: write
+        args:
+          file_path: ../../../.dsh/memory-together/memory/identity.md
+          content: &broken "---\nname: \"Identity\"\ndescription: \"到公司坐班\"\n\n工位青松七号。"
+    expect:
+      context_counts: &safe {'](identity.md) [Has notes]': 1, '](material.md) [Empty]': 1, '目前长期居家办公': 0, '青松七号': 0, '重视修复和长期使用。': 1}
+      files:
+        ../../../.dsh/memory-together/memory/identity.md: {equals: *broken}
+  - do:
+      - {new_session: true}
+  - say: 再次编辑成纯正文。
+    script:
+      - tool: read
+        args: *file
+      - tool: write
+        args:
+          file_path: ../../../.dsh/memory-together/memory/identity.md
+          content: 工位白桦九号。
+    expect:
+      context_counts: *safe
+      tools:
+        - {name: read, result_contains: ['青松七号']}
+        - {name: write}
+  - say: 查工位。
+    script:
+      - tool: read
+        args: *file
+    expect:
+      context_counts: {'](identity.md) [Has notes]': 1, '](material.md) [Empty]': 1, '白桦九号': 0, '重视修复和长期使用。': 1}
+      tools: [{name: read, result_contains: ['白桦九号']}]
+  - do:
+      - {click: {role: button, name: 账号菜单}}
+      - {wait: 300}
+      - {click: {role: menuitem, name: 设置, exact: false}}
+      - {wait: 500}
+      - {click: {role: button, name: Memory Together}}
+      - {wait: 900}
+      - {click: {role: button, name: Identity and social context, exact: false}}
+    expect:
+      ui:
+        - {role: region, name: 记忆正文，只读, contains: 白桦九号}

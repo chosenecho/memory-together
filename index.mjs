@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer'
-import { MemoryStore, memorySwitch, setMemoryEnabled } from './memory-store.mjs'
+import { parseRootDocument, MemoryStore, memorySwitch, setMemoryEnabled } from './memory-store.mjs'
 import { isSnapshotPath, SnapshotStore } from './snapshots.mjs'
 
 export const name = 'memory-together-settings'
@@ -247,8 +247,9 @@ export function apply(ctx, options = {}) {
           if (!isSnapshotPath(body.path)) return sendJson(res, 400, { error: 'invalid_path' })
           const result = await snapshotStore.read(body.id, body.path)
           if (result && result.ok === false) return sendFailure(res, result)
-          if (typeof result === 'string') return sendJson(res, 200, { ok: true, id: body.id, path: body.path, content: result })
-          return sendJson(res, 200, result)
+          const content = typeof result === 'string' ? result : result.content
+          const view = parseRootDocument(body.path, content)
+          return sendJson(res, 200, { ok: true, id: body.id, path: body.path, content, ...(view.name ? { view } : {}) })
         }
         if (action === 'snapshot-restore') {
           if (typeof body.id !== 'string' || !body.id) return sendJson(res, 400, { error: 'invalid_request' })

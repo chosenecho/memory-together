@@ -92,7 +92,7 @@ class Host:
         link_dir(modules / '@deepseek-ai', runtime.dsh_dir(self.cfg) / 'node_modules' / '@deepseek-ai')
         bundles, deps = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'], {}
         for plugin in self.plugins:
-            repo = plugin_repo(self.cfg, plugin)
+            repo = self.cfg.get('benchmark_repo') or plugin_repo(self.cfg, plugin)
             meta = json.loads((repo / 'package.json').read_text(encoding='utf8'))
             info = pack(self.cfg, repo, modules / meta['name'])
             self.installed[plugin] = modules / meta['name']
@@ -128,12 +128,20 @@ class Host:
   disabled: true
 ''', encoding='utf8')
         memory = self.home / ".dsh" / "memory-together" / "memory"
-        memory.mkdir(parents=True, exist_ok=True)
+        if self.memory_fixtures:
+            from evidence import ROOTS
+            memory.mkdir(parents=True, exist_ok=True)
+            for topic in ROOTS:
+                (memory / topic).touch()
         for name in self.memory_fixtures:
             source = MEMORY_FIXTURES / name
             if source.parent != MEMORY_FIXTURES or not source.is_file():
                 raise ValueError(f"unknown memory fixture: {name}")
-            shutil.copy2(source, memory / name)
+            target = {'plain-identity.md': 'identity.md', 'conflict-activities.md': 'activities.md'}.get(name, name)
+            shutil.copy2(source, memory / target)
+        if self.cfg.get('plain_office'):
+            text = (memory / 'material.md').read_text('utf8')
+            (memory / 'material.md').write_bytes(text.split('\n\n', 2)[2].encode('utf8'))
 
     def start(self):
         port = free_port(self.cfg['host']['first_port'])

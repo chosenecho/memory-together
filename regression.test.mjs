@@ -296,3 +296,128 @@ for (const shape of ['empty', 'truncated']) {
     assert.equal((await s.list()).partial, true)
   })
 }
+
+test('MT-09: independently derive optional title and summary without leaking body lines', async t => {
+  const {store,file}=await fixture(t)
+  const fallback='Identity and social context'
+  const tooLong='🌍'.repeat(61)
+  const cases=[
+    ['',fallback,'',''],
+    ['Only text',fallback,'','Only text'],
+    ['# Title','Title','',''],
+    ['> Short',fallback,'Short',''],
+    ['\uFEFF\r\n# Title\r\n\r\n> Short\r\n\r\nA\r\nB','Title','Short','A\r\nB'],
+    ['# '+tooLong+'\n> Short\n\nBody',fallback,'Short','# '+tooLong+'\n\nBody'],
+    ['# Title\n> '+'字'.repeat(201),'Title','','> '+'字'.repeat(201)],
+    ['> line 1\n> line 2',fallback,'','> line 1\n> line 2'],
+    ['> quote\nmore',fallback,'','> quote\nmore'],
+    ['Body\n\n> private',fallback,'','Body\n\n> private'],
+  ]
+  for (const [raw,name,description,content] of cases) {
+    await fs.writeFile(file('identity.md'),raw)
+    const actual=store.readActive('identity.md')
+    assert.deepEqual([actual.name,actual.description,actual.content],[name,description,content])
+    const index=store.readIndex()
+    assert.ok(index.includes('['+name+'](identity.md)'))
+    assert.doesNotMatch(index,/private|Body|Only text|line 1|quote|字|🌍/)
+    assert.equal(store.snapshotFiles().files.find(x=>x.path==='identity.md').content,raw)
+  }
+})
+
+test('MT-09: raw backup bypasses index, preserves BOM and restores original bytes after restart', async t=>{
+  const {env,store,s,file,capture}=await fixture(t)
+  const original='\uFEFF---\r\nname: "Identity"\r\ndescription: "Office"\r\n\r\n现在到公司上班。\r\n'
+  await fs.writeFile(file('identity.md'),original)
+  store._loadRootsForIndex=()=>assert.fail('snapshot must not parse roots')
+  const id=await capture()
+  await fs.writeFile(file('identity.md'),'only plain text')
+  await fs.writeFile(file('values.md'),'keep this')
+  assert.equal((await s.restore(id,{path:'identity.md'})).ok,true)
+  assert.equal(await fs.readFile(file('identity.md'),'utf8'),original)
+  assert.equal(await fs.readFile(file('values.md'),'utf8'),'keep this')
+  const after=new MemoryStore({env})
+  assert.match(after.readActive('identity.md').content,/到公司/)
+  assert.doesNotMatch(after.readIndex(),/Office|到公司/)
+  await fs.writeFile(file('identity.md'),'new text')
+  assert.equal((await s.restore(id)).ok,true)
+  assert.equal(await fs.readFile(file('identity.md'),'utf8'),original)
+  assert.equal(await fs.readFile(file('values.md'),'utf8'),'')
+})
+
+test('MT-09: unreadable content does not hide healthy topics or publish a partial backup', async t=>{
+  const {store,s,file,capture}=await fixture(t)
+  const id=await capture()
+  await fs.writeFile(file('identity.md'),Buffer.from([0xff,0xff]))
+  await fs.writeFile(file('values.md'),'> Good summary\n\nhealthy text')
+  assert.equal(store.summary().roots.find(r=>r.path==='identity.md').issue,'unreadable')
+  assert.match(store.readIndex(),/Good summary/)
+  const hits=store.recall({query:'healthy'})
+  assert.equal(hits.partial,true)
+  assert.equal(hits.results[0].path,'values.md')
+  assert.equal((await s.capture()).ok,false)
+  assert.equal((await s.restore(id)).ok,false)
+  assert.deepEqual((await s.list()).items.map(m=>m.id),[id])
+  await fs.writeFile(file('identity.md'),'restored')
+  assert.equal((await s.capture()).ok,true)
+  assert.ok(!store.recall({query:'healthy'}).partial)
+})
+
+test('MT-09: snapshot capacity is checked before publishing or replacing files',async t=>{
+  const {file,s,capture}=await fixture(t)
+  const id=await capture()
+  await fs.writeFile(file('identity.md'),'x'.repeat(250001))
+  await fs.writeFile(file('history.md'),'y'.repeat(250000))
+  assert.equal((await s.capture()).ok,false)
+  assert.equal((await s.restore(id)).ok,false)
+  assert.equal((await fs.stat(file('identity.md'))).size,250001)
+  assert.deepEqual((await s.list()).items.map(m=>m.id),[id])
+})
+
+test('MT-10: derive state once from the raw inventory, including unchanged captures', async t=>{
+  const {store,s,file}=await fixture(t)
+  const scan = store._scanState.bind(store)
+  const scans = []
+  store._scanState = options => { scans.push(options); return scan(options) }
+  const first = await s.capture()
+  assert.equal(first.index.match(/\[Empty\]/g).length, 9)
+  const again = await s.capture()
+  assert.equal(again.created, false)
+  assert.equal(again.index, first.index)
+  assert.deepEqual(Object.keys(again).sort(), ['created','id','index','ok'])
+  await fs.writeFile(file('identity.md'), 'SECRET')
+  const after = await s.capture()
+  assert.match(after.index, /identity.md\) \[Has notes\]/)
+  assert.doesNotMatch(after.index, /SECRET/)
+  assert.deepEqual(scans, [{raw:true},{raw:true},{raw:true}])
+})
+
+test('MT-10 meter reads multiple DSH frames, counts nested tools once and rejects inconsistent totals', async t=>{
+  const {zstdCompressSync}=await import('node:zlib')
+  const {spawnSync}=await import('node:child_process')
+  const {fileURLToPath}=await import('node:url')
+  const dir=await fs.mkdtemp(join(tmpdir(),'mt10-meter-'))
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}))
+  const session=join(dir,'host/home/.dsh/sessions')
+  await fs.mkdir(session,{recursive:true})
+  const path=join(dir,'host/home/.dsh/memory-together/memory/identity.md')
+  const frame=(type,data)=>zstdCompressSync(JSON.stringify({type,data})+'\n')
+  const dispatch={name:'read',rootCallId:'r',arguments:{file_path:path}}
+  await fs.writeFile(join(session,'session.v4.jsonl.zstd'),Buffer.concat([
+    frame('request/header',{header:{tools:[]}}),
+    frame('assistant/message',{usage:{inputTokens:10,cacheReadTokens:5,outputTokens:1,totalTokens:16}}),
+    frame('tool/call',{step:1,name:'run_code',callId:'r'}),
+    frame('tool/ptc-dispatch-start',dispatch),frame('tool/ptc-dispatch',dispatch),
+    frame('assistant/message',{usage:{inputTokens:3,cacheWriteTokens:2,outputTokens:2,totalTokens:7}}),
+  ]))
+  const run=async total_tokens=>{
+    const result={status:'pass',builds:{'memory-together':{}},steps:[{seconds:1}],
+      usage:{total_tokens,prompt_tokens:20,completion_tokens:3}}
+    await fs.writeFile(join(dir,'result.json'),JSON.stringify(result))
+    return spawnSync(process.execPath,[fileURLToPath(new URL('./testkit/meter.mjs',import.meta.url)),dir])
+  }
+  const valid=await run(23)
+  assert.equal(valid.status,0,valid.stderr.toString())
+  const m=JSON.parse(await fs.readFile(join(dir,'metrics.json')))
+  assert.deepEqual([m.requests,m.reads,m.empty,m.total,m.cached,m.written],[2,1,1,23,5,2])
+  assert.notEqual((await run(28)).status,0)
+})

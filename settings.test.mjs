@@ -28,7 +28,7 @@ const ROUTE = '/memory-together/settings'
 const SETTINGS_HEADER = 'x-memory-together-settings'
 const JSON_TYPE = 'application/json'
 const HOST = '127.0.0.1:50781'
-const DEFAULT_DESCRIPTION = 'No entries yet.'
+const DEFAULT_DESCRIPTION = ''
 
 // The nine fixed slots, in order, with the English titles from the product
 // guidance. Kept literal here so a drift in the store's ROOTS is noticed.

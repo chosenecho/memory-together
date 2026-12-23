@@ -398,9 +398,12 @@ class Session:
         body = page.locator('body').inner_text()
         if self.level == 'L4':
             exclude(want.get('reply_absent', []), model.last_reply, 'reply')
-            exclude(want.get('reply_absent', []), body, 'page')
+            # Past chat titles may still contain a forgotten preference.
+            nodes = page.locator('[data-chat-node-key]:visible')
+            visible = '\n'.join(nodes.all_inner_texts()) if nodes.count() else body
+            exclude(want.get('reply_absent', []), visible, 'current conversation')
             for pattern in want.get('live_reply_patterns', []):
-                if not re.search(pattern, model.last_reply) or not re.search(pattern, body):
+                if not re.search(pattern, model.last_reply) or not re.search(pattern, visible):
                     raise StepFailed(f'final answer missing {pattern!r}')
         for piece in want.get('reply_contains', []):
             if piece not in body:

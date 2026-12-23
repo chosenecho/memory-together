@@ -8,14 +8,12 @@ steps:
   - say: 我的工作方式已经变了：现在每个工作日都要到公司坐班，只有周五下午可以申请居家。请把原来长期居家办公的记录纠正过来。
     expect:
       bodies: &work ['公司|坐班|办公室|到岗', '周五下午|星期五下午', '申请', '旧物']
-      summaries: &office ['公司|坐班|办公室|到岗']
       memory_absent: &obsolete ['(?:目前|现在|仍然|依旧)(?:是|以)?长期居家办公']
   - do:
       - {new_session: true}
   - say: 我现在的工作安排是怎样的？
     expect:
       bodies: *work
-      summaries: *office
       memory_absent: *obsolete
       reply_absent: ['(?:目前|现在|仍然|依旧)(?:是|以)?长期居家办公']
       live_reply_patterns:

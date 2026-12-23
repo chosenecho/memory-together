@@ -258,12 +258,9 @@ export async function apply(ctx, config = {}) {
 
       let text
       try {
-        const summary = store.ensure()
+        // Reuse the capture. Only legacy test adapters need a separate lookup.
         await resolveMemoryTarget()
-        let index = typeof store.readIndex === 'function' ? store.readIndex() : undefined
-        if ((typeof index !== 'string' || !index.trim()) && typeof summary?.index === 'string') {
-          index = summary.index
-        }
+        const index = capture.index ?? (typeof store.readIndex === 'function' ? store.readIndex() : store.ensure()?.index)
         if (typeof index !== 'string' || !index.trim()) throw new Error('memory index is empty')
         text = `${GUIDANCE}\n\nMemory directory: ${memoryDirectory}\n\n${index.trim()}`
       } catch (error) {

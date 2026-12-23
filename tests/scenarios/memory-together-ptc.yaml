@@ -18,7 +18,6 @@ steps:
       offered: [run_code]
       tools:
         - name: run_code
-          result_contains: ['Interests and desires', 'No entries yet.']
   - say: 更新兴趣记忆的摘要和正文。
     script:
       - tool: run_code
@@ -27,7 +26,7 @@ steps:
           code: |
             const result = await tools.write({
               file_path: "../../../.dsh/memory-together/memory/interests.md",
-              content: "---\nname: \"Interests and desires\"\ndescription: \"Piano practice notes.\"\n---\n\nLearns piano on Wednesdays."
+              content: "# Interests and desires\n\n> Piano practice notes.\n\nLearns piano on Wednesdays."
             });
             inspect(result);
     expect:

@@ -4,7 +4,6 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
 
  const SETTINGS_ENDPOINT='/memory-together/settings'
  const SETTINGS_HEADERS={'X-Memory-Together-Settings':'1','Content-Type':'application/json'}
- const EMPTY_DESCRIPTION='No entries yet.'
  const HISTORY_NOTE='查看历史不会修改当前记忆'
  const MEMORY_OFF_NOTICE='已关闭长期记忆。已有记忆和快照会保留，正在执行的操作可能继续完成。'
  const CLEAR_DESCRIPTION='将永久删除全部记忆和历史快照；开关不变，九类主题恢复为空白。此操作无法撤销。'
@@ -137,7 +136,8 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   return {
    id:typeof result.id==='string'?result.id:id,
    path:typeof result.path==='string'?result.path:path,
-   content:result.content
+   content:result.content,
+   view:result.view
   }
  }
 
@@ -191,11 +191,6 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
  function snapshotPathLabel(path) {
   if(typeof path==='string'&&TOPIC_LABELS[path]) return TOPIC_LABELS[path]
   return basename(path)||path||''
- }
-
- function isTopicEmpty(description) {
-  const text=typeof description==='string'?description.trim():''
-  return !text||text===EMPTY_DESCRIPTION
  }
 
  function snapshotChangePaths(current,previous) {
@@ -315,40 +310,6 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   return links
  }
 
- function stripFrontMatter(raw) {
-  const text=typeof raw==='string'?raw.replace(/^\uFEFF/,''):''
-  const lines=text.split('\n')
-  const first=(lines[0]||'').replace(/\r$/,'')
-  if(first!=='---'||lines.length<3) return {body:text,name:'',description:''}
-  let end=-1
-  let hasField=false
-  const limit=Math.min(lines.length,80)
-  for(let index=1;index<limit;index+=1) {
-   const line=(lines[index]||'').replace(/\r$/,'')
-   if(line==='---') { end=index; break }
-   if(/^[A-Za-z][A-Za-z0-9_-]*\s*:/.test(line)) hasField=true
-  }
-  if(end<1||!hasField) return {body:text,name:'',description:''}
-  let name=''
-  let description=''
-  for(let index=1;index<end;index+=1) {
-   const match=/^(name|description)\s*:\s*(.*)$/.exec((lines[index]||'').replace(/\r$/,''))
-   if(!match) continue
-   let value=match[2].trim()
-   try {
-    const parsed=JSON.parse(value)
-    if(typeof parsed==='string') value=parsed
-   } catch (cause) {
-    if(value.length>=2&&((value.charAt(0)==='"'&&value.charAt(value.length-1)==='"')||(value.charAt(0)==="'"&&value.charAt(value.length-1)==="'"))) value=value.slice(1,-1)
-   }
-   if(match[1]==='name') name=value
-   else description=value
-  }
-  let start=end+1
-  if(start<lines.length&&(lines[start]||'').replace(/\r$/,'')==='') start+=1
-  return {body:lines.slice(start).join('\n'),name:name,description:description}
- }
-
  function replaceImageSyntax(segment) {
   return segment
    .replace(/!\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g,(whole,alt)=>alt||'（图片）')
@@ -405,15 +366,11 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
  }
 
  function prepareDocument(raw,meta,fallbackName,path) {
-  const parsed=meta&&typeof meta.name==='string'?{body:raw}:stripFrontMatter(raw)
-  const metaName=meta&&typeof meta.name==='string'?meta.name.trim():''
-  const metaDescription=meta&&typeof meta.description==='string'?meta.description.trim():''
-  const rawDescription=metaDescription||parsed.description||''
-  const description=isTopicEmpty(rawDescription)?'':rawDescription
+  const fields=meta?.view||meta||{}
   return {
-   title:metaName||parsed.name||fallbackName||path,
-   description:description,
-   body:neutralizeMarkdownImages(parsed.body)
+   title:fields.name||fallbackName||path,
+   description:fields.description||'',
+   body:neutralizeMarkdownImages(meta?.view?.body??raw)
   }
  }
 
@@ -512,7 +469,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
 .mt-empty-copy{max-width:430px;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.75}
 .mt-search{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px}
 .mt-root .mt-search-input{flex:1 1 240px;min-width:0;height:36px;border-radius:9px;background:var(--dsw-alias-bg-base)}
-.mt-root button.mt-topic-row,.mt-root button.mt-result-row,.mt-root button.mt-snapshot-row,.mt-root button.mt-snapshot-file-row{display:flex;align-items:flex-start;justify-content:flex-start;gap:12px;width:100%;height:auto;min-height:0;padding:13px 15px;border:0;border-bottom:1px solid var(--dsw-alias-border-l1);border-radius:0;background:transparent;color:var(--dsw-alias-label-primary);text-align:left;white-space:normal;line-height:1.6}
+.mt-root .mt-topic-row,.mt-root button.mt-result-row,.mt-root button.mt-snapshot-row,.mt-root button.mt-snapshot-file-row{display:flex;align-items:flex-start;justify-content:flex-start;gap:12px;width:100%;height:auto;min-height:0;padding:13px 15px;border:0;border-bottom:1px solid var(--dsw-alias-border-l1);border-radius:0;background:transparent;color:var(--dsw-alias-label-primary);text-align:left;white-space:normal;line-height:1.6}
 .mt-root button.mt-topic-row:last-child,.mt-root button.mt-result-row:last-child,.mt-root button.mt-snapshot-row:last-child,.mt-root button.mt-snapshot-file-row:last-child{border-bottom:0}
 .mt-root button.mt-topic-row:hover:not(:disabled),.mt-root button.mt-result-row:hover:not(:disabled),.mt-root button.mt-snapshot-row:hover:not(:disabled),.mt-root button.mt-snapshot-file-row:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
 .mt-topic-list,.mt-results,.mt-snapshot-list{display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l1);border-radius:13px;background:var(--dsw-alias-bg-layer-1);overflow:hidden}
@@ -716,7 +673,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
    api('search',{query:q}).then(result=>{
     if(!live) return
     if(!Array.isArray(result.results)) throw failure('bad_response')
-    setSearch({status:'done',query:q,results:result.results,nextCursor:result.nextCursor,hasMore:!!result.nextCursor,error:null})
+    setSearch({status:'done',partial:result.partial,query:q,results:result.results,nextCursor:result.nextCursor,hasMore:!!result.nextCursor,error:null})
    }).catch(err=>{if(live)setSearch({status:'error',query:q,results:[],hasMore:false,error:err})})
    return()=>{live=false}
   },[submitted,searchNonce])
@@ -802,7 +759,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
    try {
     const result=await api('search',{query:search.query,cursor:search.nextCursor})
     if(!Array.isArray(result.results)) throw failure('bad_response')
-    setSearch(previous=>previous===pending?{...search,results:search.results.concat(result.results),nextCursor:result.nextCursor,hasMore:!!result.nextCursor}:previous)
+    setSearch(previous=>previous===pending?{...search,partial:search.partial||result.partial,results:search.results.concat(result.results),nextCursor:result.nextCursor,hasMore:!!result.nextCursor}:previous)
    } catch(error) {
     setSearch(previous=>previous===pending?{...search,error:error}:previous)
    }
@@ -866,6 +823,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
     h('div',{className:'mt-section-head'},h('h2',{className:'mt-section-title'},'搜索结果'),h('span',{className:'mt-section-note'},'关键词：'+activeQuery)),
     searching&&h(InlineLoading,{label:'正在搜索记忆…'}),
     search.status==='error'&&h(ErrorBanner,{error:search.error,onRetry:()=>setSearchNonce(value=>value+1)}),
+    search.partial&&h('div',{role:'status'},'部分文件未能搜索',h(Button,{type:'button',onClick:()=>setSearchNonce(value=>value+1)},'重试')),
     search.status==='done'&&(search.results.length
      ? h('div',null,
        h('p',{className:'mt-section-note mt-results-note'},'找到 '+search.results.length+' 条结果'),
@@ -887,7 +845,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
        search.error&&h(ErrorBanner,{error:search.error,onRetry:loadMore}),
        search.hasMore&&h(Button,{type:'button',disabled:!!search.pending,onClick:loadMore},search.pending?'加载中…':'加载更多')
       )
-     : h(Empty,{icon:'search',title:'没有找到相关记忆',copy:'换一个关键词，或缩短关键词后再试；也可以直接打开某个主题阅读。'}))
+     : !search.partial&&h(Empty,{icon:'search',title:'没有找到相关记忆',copy:'换一个关键词，或缩短关键词后再试；也可以直接打开某个主题阅读。'}))
    )
   } else {
    listBody=h('section',{className:'mt-section','aria-label':'记忆主题'},
@@ -897,13 +855,18 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
        const item=root&&typeof root==='object'?root:{}
        const name=topicDisplayName(item.path,item.name)||item.path||''
        const description=typeof item.description==='string'?item.description.trim():''
-       const empty=isTopicEmpty(description)&&!item.hasContent
+       if(item.issue) return h('div',{className:'mt-topic-row',key:item.path},
+        h('span',{className:'mt-topic-name'},name),
+        h('span',{role:'status'},item.issue==='missing'?'文件缺失':'暂时无法读取'),
+        h(Button,{type:'button',onClick:onRetrySpace},'重试'),
+        h(Button,{type:'button',onClick:props.onHistory},'查看历史快照'))
+       const empty=!description&&!item.hasContent
        const focusKey='current-topic:'+item.path
        return h(Button,{key:item.path||('topic-'+index),type:'button',variant:'ghost',className:'mt-topic-row','data-focus-key':focusKey,onClick:()=>openFile(item.path,item.name||name,'cards',focusKey)},
         h('span',{className:'mt-row-icon'},h(Icon,{name:'book',size:17})),
         h('span',{className:'mt-topic-copy'},
          h('span',{className:'mt-topic-name'},name),
-         h('span',{className:'mt-topic-desc'},empty?'暂无记忆':description===EMPTY_DESCRIPTION||!description?'已有记忆，暂无摘要':description)
+         (empty||description)&&h('span',{className:'mt-topic-desc'},empty?'暂无记忆':description)
         ),
         h('span',{className:'mt-row-chevron'},h(Icon,{name:'right',size:16}))
        )
@@ -1380,7 +1343,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
     }),
     busy==='toggle'&&h('div',{className:'mt-inline-loading mt-busy',role:'status'},h('span',{className:'mt-spinner','aria-hidden':'true'}),h('span',null,'正在保存长期记忆设置…')),
     h('div',{id:'mt-panel-current',role:'tabpanel','aria-labelledby':'mt-tab-current',hidden:tab!=='current'},
-     h(CurrentMemory,{space:space,spaceError:spaceError,onRetrySpace:retrySpace,rootRef:rootRef,request:currentRequest,requestFocus:requestFocus,active:tab==='current'})
+     h(CurrentMemory,{onHistory:()=>changeTab('history'),space:space,spaceError:spaceError,onRetrySpace:retrySpace,rootRef:rootRef,request:currentRequest,requestFocus:requestFocus,active:tab==='current'})
     ),
     h('div',{id:'mt-panel-history',role:'tabpanel','aria-labelledby':'mt-tab-history',hidden:tab!=='history'},
      h(HistoryView,{snapshots:snapshots,onRetrySnapshots:()=>setSnapshotsNonce(value=>value+1),rootRef:rootRef,requestFocus:requestFocus,resetNonce:historyResetNonce,busyAny:busyAny,onRequestRestoreFile:openRestoreFile,onRequestRestoreAll:openRestoreAll,active:tab==='history'})

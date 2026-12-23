@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-together",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "A quiet, self-maintained long-term memory plugin for DeepSeek Harness",
   "type": "module",
   "private": false,

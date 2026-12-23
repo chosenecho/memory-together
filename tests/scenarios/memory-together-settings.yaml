@@ -44,20 +44,18 @@ steps:
         args:
           file_path: ../../../.dsh/memory-together/memory/interests.md
           content: |
-            ---
-            name: "Interests and desires"
-            description: "V2 interests summary."
-            ---
+            # Interests and desires
+
+            > V2 interests summary.
 
             V2_ROOT_BODY Piano lessons moved to Friday. [练琴笔记](interests/piano.md)
       - tool: write
         args:
           file_path: ../../../.dsh/memory-together/memory/values.md
           content: |
-            ---
-            name: "Values and beliefs"
-            description: "V2 values summary."
-            ---
+            # Values and beliefs
+
+            > V2 values summary.
 
             V2_VALUES_BODY Evening walks matter.
       - tool: write
@@ -192,10 +190,10 @@ steps:
           contains: ['V1_PIANO_CHILD']
           absent: ['V2_PIANO_CHILD']
         ../../../.dsh/memory-together/memory/interests.md:
-          contains: ['No entries yet.']
+          equals: ''
           absent: ['V2_ROOT_BODY']
         ../../../.dsh/memory-together/memory/values.md:
-          contains: ['No entries yet.']
+          equals: ''
           absent: ['V2_VALUES_BODY']
         ../../../.dsh/memory-together/memory/interests/after.md:
           exists: false
@@ -246,10 +244,10 @@ steps:
           contains: ['V2_PIANO_CHILD']
           absent: ['V1_PIANO_CHILD']
         ../../../.dsh/memory-together/memory/interests.md:
-          contains: ['No entries yet.']
+          equals: ''
           absent: ['V2_ROOT_BODY']
         ../../../.dsh/memory-together/memory/values.md:
-          contains: ['No entries yet.']
+          equals: ''
           absent: ['V2_VALUES_BODY']
         ../../../.dsh/memory-together/memory/interests/after.md:
           exists: false
@@ -295,10 +293,10 @@ steps:
           contains: ['V1_PIANO_CHILD']
           absent: ['V2_PIANO_CHILD']
         ../../../.dsh/memory-together/memory/interests.md:
-          contains: ['No entries yet.']
+          equals: ''
           absent: ['V2_ROOT_BODY']
         ../../../.dsh/memory-together/memory/values.md:
-          contains: ['No entries yet.']
+          equals: ''
           absent: ['V2_VALUES_BODY']
         ../../../.dsh/memory-together/memory/interests/after.md:
           exists: false

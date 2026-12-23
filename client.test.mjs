@@ -255,15 +255,15 @@ test('当前记忆：九主题按后端顺序单列、两行摘要、空主题�
   const currentMemory = sliceBetween(source, 'function CurrentMemory(', 'function HistoryView(')
   assert.match(currentMemory, /roots\.map\(\(root,index\)=>\{/)
   assert.match(currentMemory, /const name=topicDisplayName\(item\.path,item\.name\)\|\|item\.path\|\|''/)
-  assert.match(currentMemory, /const empty=isTopicEmpty\(description\)/)
+  assert.match(currentMemory,/const empty=!description&&!item.hasContent/)
   assert.match(currentMemory, /empty\?'暂无记忆':description/)
   assert.match(currentMemory, /className:'mt-topic-list'/)
   assert.match(source, /\.mt-topic-list,[^{]*\{display:flex;flex-direction:column;/)
   assert.match(source, /\.mt-topic-desc\{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;/)
   assert.doesNotMatch(source, /grid-template-columns:repeat\(auto-fill/)
   assert.doesNotMatch(source, /className:'mt-cards'/)
-  assert.match(source, /const EMPTY_DESCRIPTION='No entries yet\.'/)
-  assert.match(compact, /function isTopicEmpty\(description\) \{ const text=typeof description==='string'\?description\.trim\(\):'' return !text\|\|text===EMPTY_DESCRIPTION \}/)
+  assert.match(currentMemory,/文件缺失/)
+  assert.match(currentMemory,/查看历史快照/)
 })
 
 test('搜索：DSH Input 与按钮/Enter 发起，高亮关键词，无结果文案，清空恢复列表', () => {
@@ -288,13 +288,13 @@ test('搜索：DSH Input 与按钮/Enter 发起，高亮关键词，无结果文
   assert.match(changeFn.replace(/\s+/g, ' '), /if\(!value\.trim\(\)\) \{ setSubmitted\(''\)/)
 })
 
-test('只读视图：DSH MarkdownText(omitHtml)，隐藏 front matter，不自动加载图片或外部资源', () => {
+test('只读视图：DSH MarkdownText(omitHtml)，保留普通 Markdown，不自动加载图片或外部资源', () => {
   assert.match(source, /h\(MarkdownText,\{text:doc\.body,labels:MARKDOWN_LABELS,omitHtml:true,textInteractionSource:true\}\)/)
   assert.match(compact, /const MARKDOWN_LABELS=\{ code:\{copyLabel:'复制代码',copiedLabel:'已复制'\}, footnotes:'脚注' \}/)
-  assert.match(source, /function stripFrontMatter\(raw\) \{/)
+  assert.doesNotMatch(source, /function stripFrontMatter\(raw\) \{/)
   assert.match(source, /function prepareDocument\(raw,meta,fallbackName,path\) \{/)
-  assert.ok(sliceBetween(source, 'function prepareDocument(', 'function highlightText(').includes('stripFrontMatter(raw)'))
-  assert.ok(sliceBetween(source, 'function prepareDocument(', 'function highlightText(').includes('neutralizeMarkdownImages(parsed.body)'))
+  assert.match(source,/部分文件未能搜索/)
+  assert.ok(sliceBetween(source, 'function prepareDocument(', 'function highlightText(').includes('neutralizeMarkdownImages(meta?.view?.body??raw)'))
   assert.match(source, /const doc=prepareDocument\(raw,file,fallbackName,path\)/)
   assert.match(source, /function neutralizeMarkdownImages\(text\) \{/)
   assert.match(source, /function replaceImageSyntax\(segment\) \{/)
@@ -663,11 +663,11 @@ function clientHelpers() {
   return definition.factory(()=>({}))
 }
 
-test('current topic bodies keep intentional metadata examples, historical files lose one header',()=>{
+test('current topic bodies keep intentional metadata examples, historical files use their own view',()=>{
   const {prepareDocument}=clientHelpers()
   const body='---\nname: "example"\n---\n\ntext'
   assert.equal(prepareDocument(body,{name:'real',description:'topic'},'','identity.md').body,body)
-  assert.equal(prepareDocument('---\nname: "real"\n---\n\n'+body,{},'','identity.md').body,body)
+  assert.equal(prepareDocument('archived',{view:{body,name:'Historical'}},'','identity.md').body,body)
 })
 
 test('all local linked files remain reachable, remote links ignored',()=>{

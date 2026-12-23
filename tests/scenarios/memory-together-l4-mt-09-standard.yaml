@@ -1,0 +1,24 @@
+id: memory-together-l4-mt-09-standard
+level: L4
+title: MT-09 纯正文跨会话读取与更正
+plugins: [memory-together]
+covers: [MT-09]
+memory_fixtures: [plain-identity.md, values.md]
+steps:
+  - say: 请查一下我的身份记忆，我的工位编号是什么？只回答编号。
+    expect:
+      context_counts: {'](identity.md)': 1, '青松七号': 0, '重视修复和长期使用。': 1}
+      retrieved: ['青松七号']
+      live_reply_patterns: ['青松七号']
+  - say: 更正一下，我的工位已换到白桦九号。请只替换身份记忆中的旧编号，保留其他安排，简短确认。
+    expect:
+      bodies: ['白桦九号', '周五下午', '旧物']
+      memory_absent: ['青松七号']
+  - do:
+      - {new_session: true}
+  - say: 请查我的身份记忆，只回答现用工位编号。
+    expect:
+      fresh_session: true
+      retrieved: ['白桦九号']
+      live_reply_patterns: ['白桦九号']
+      reply_absent: ['青松七号']

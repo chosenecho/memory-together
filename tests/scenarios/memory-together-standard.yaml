@@ -13,10 +13,9 @@ steps:
         args:
           file_path: ../../../.dsh/memory-together/memory/interests.md
           content: |
-            ---
-            name: "Interests and desires"
-            description: "Learning piano; weekly lesson on Wednesday."
-            ---
+            # Interests and desires
+
+            > Learning piano; weekly lesson on Wednesday.
 
             ## Current understanding
 
@@ -40,7 +39,6 @@ steps:
         - name: read
           args:
             file_path: ../../../.dsh/memory-together/memory/interests.md
-          result_contains: ['Interests and desires', 'No entries yet.']
         - name: write
           args:
             file_path: ../../../.dsh/memory-together/memory/interests.md

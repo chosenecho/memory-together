@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { isMemoryFilePath as safePath, memoryDataDirectory } from './memory-store.mjs'
+import { indexFromFiles, unknownIndex, isMemoryFilePath as safePath, memoryDataDirectory } from './memory-store.mjs'
 
 const DAY = 86400000
 let loader
@@ -92,9 +92,9 @@ export class SnapshotStore {
     }
     return m
   }
-  async captureUnlocked(o, recovery = false) {
+  async captureUnlocked(o, includeFiles = false) {
     await this.ensure(o)
-    const files = filesOf(await this.store.snapshotFiles({ recovery }))
+    const files = filesOf(await this.store.snapshotFiles())
     const entries = files.map(({path, content}) => ({
       path, sha256: digest(content), size: Buffer.byteLength(content),
     }))
@@ -118,7 +118,11 @@ export class SnapshotStore {
       await this.atomic(o, path.join(this.dir, 'manifests', id + '.json'), JSON.stringify(manifest, null, 2) + '\n')
     }
     await this.prune(o)
-    return recovery ? { ok: true, id, created, files } : { ok: true, id, created }
+    if (includeFiles) return { ok: true, id, created, files }
+    // Failure to derive retrieval hints must never invalidate a durable backup.
+    let index
+    try { index = indexFromFiles(files) } catch { index = unknownIndex() }
+    return { ok: true, id, created, index }
   }
   async capture() {
     if (this.capturePromise) return this.capturePromise
@@ -196,7 +200,7 @@ export class SnapshotStore {
         if (!current.ok) return current
         // Backing up may yield to another writer. Compare again immediately
         // before the synchronous store commit, including deletions.
-        const latest = filesOf(await this.store.snapshotFiles({ recovery: true }))
+        const latest = filesOf(await this.store.snapshotFiles())
         if (JSON.stringify(latest) !== JSON.stringify(current.files)) return failure('busy', 'Memory changed during backup.')
         const result = filePath
           ? await this.store.restoreFile(filePath, fsx[0].content, { snapshot: true })

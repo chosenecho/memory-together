@@ -14,6 +14,8 @@ import {
 import { tmpdir, homedir } from 'node:os'
 import path from 'node:path'
 import {
+  indexFromFiles,
+  unknownIndex,
   DEFAULT_DESCRIPTION,
   LIMITS,
   MemoryError,
@@ -98,15 +100,6 @@ function tryLink(target, link, kind) {
   }
 }
 
-function rootFrontMatter(raw) {
-  const lines = raw.split('\n')
-  assert.equal(lines[0], '---')
-  const name = JSON.parse(lines[1].slice('name: '.length))
-  const description = JSON.parse(lines[2].slice('description: '.length))
-  assert.equal(lines[3], '---')
-  assert.equal(lines[4], '')
-  return { name, description, body: lines.slice(5).join('\n') }
-}
 
 const LONG = (char, count) => char.repeat(count)
 
@@ -130,11 +123,11 @@ test('exports fixed constants and resolves the new data directories only', (t) =
     'Possibilities not yet realized',
   ])
   for (const root of ROOTS) {
-    assert.equal(root.description, 'No entries yet.')
+    assert.equal(root.description, '')
     assert.equal(Object.isFrozen(root), true)
   }
   assert.equal(Object.isFrozen(ROOTS), true)
-  assert.equal(DEFAULT_DESCRIPTION, 'No entries yet.')
+  assert.equal(DEFAULT_DESCRIPTION, '')
   assert.deepEqual({ ...LIMITS }, {
     name: 60,
     description: 200,
@@ -227,7 +220,7 @@ test('ensure creates nine root templates and a dynamic description-only index', 
     assert.ok(line.includes(root.description))
   }
   assert.equal([...summary.index].length <= LIMITS.index, true)
-  assert.equal([...summary.index].length, 530)
+  assert.ok(!summary.index.includes(' — '))
 
   const memoryDir = path.join(store.dataDir, 'memory')
   assert.deepEqual(
@@ -237,14 +230,12 @@ test('ensure creates nine root templates and a dynamic description-only index', 
   assert.equal(lstatSync(store.journalRoot).isDirectory(), true)
   for (const root of ROOTS) {
     const raw = readFileSync(path.join(memoryDir, root.path), 'utf8')
-    assert.equal(raw, `---\nname: ${JSON.stringify(root.name)}\ndescription: ${JSON.stringify(root.description)}\n---\n\n`)
-    const parsed = rootFrontMatter(raw)
-    assert.deepEqual(parsed, { name: root.name, description: root.description, body: '' })
+    assert.equal(raw, '')
   }
   assert.deepEqual(readdirSync(store.journalRoot), [])
 })
 
-test('ensure is idempotent and only recreates missing root templates', (t) => {
+test('ensure is idempotent and keeps missing topics missing', (t) => {
   const { env, store } = fresh(t)
   store.ensure()
   okWrite(store, [
@@ -267,23 +258,24 @@ test('ensure is idempotent and only recreates missing root templates', (t) => {
   const ensured = store.ensure()
   assert.equal(ensured.index, before.index)
 
-  // Missing root files are recreated as empty templates; existing ones are preserved.
+  // Existing libraries retain the missing state.
   rmSync(path.join(store.root, 'ability.md'))
   store.ensure()
   const recreated = store.recall({ path: 'ability.md' })
-  assert.equal(recreated.ok, true)
-  assert.equal(recreated.content, '')
-  assert.equal(recreated.name, 'Knowledge and abilities')
+  assert.equal(recreated.ok, false)
+  assert.equal(store.summary().roots.find(r => r.path === 'ability.md').issue, 'missing')
+  assert.match(store.readIndex(), /Knowledge and abilities/)
+  assert.equal(store.snapshotFiles().files.some(f => f.path === 'ability.md'), false)
   assert.equal(store.recall({ path: 'interests.md' }).content, 'My body')
   assert.equal(store.recall({ path: 'notes/a.md' }).content, 'child')
   assert.equal(isMemoryEnabled(env), true)
 })
 
-test('the generated index changes with root metadata, excludes bodies and child files, and round-trips JSON front matter', (t) => {
+test('the generated index changes with root metadata, excludes bodies and child files, and round-trips single-line Markdown', (t) => {
   const { store } = fresh(t)
   store.ensure()
-  const trickyName = 'A "quoted" \\ title\n第二行'
-  const trickyDescription = 'Line "one" with a backslash \\ and newline\nLine two'
+  const trickyName = 'A "quoted" \\ title 第二行'
+  const trickyDescription = 'Line "one" with a backslash \\ and quotes'
   okWrite(store, [
     { action: 'replace', path: 'interests.md', content: 'BODY-ONLY-SECRET piano', name: trickyName, description: trickyDescription },
     { action: 'create', path: 'notes/secret-child.md', content: 'CHILD-ONLY-SECRET guitar' },
@@ -305,8 +297,7 @@ test('the generated index changes with root metadata, excludes bodies and child 
   assert.equal(root.name, trickyName)
   assert.equal(root.description, trickyDescription)
   const raw = readFileSync(path.join(store.root, 'interests.md'), 'utf8')
-  assert.equal(raw, `---\nname: ${JSON.stringify(trickyName)}\ndescription: ${JSON.stringify(trickyDescription)}\n---\n\nBODY-ONLY-SECRET piano`)
-  assert.deepEqual(rootFrontMatter(raw), { name: trickyName, description: trickyDescription, body: 'BODY-ONLY-SECRET piano' })
+  assert.equal(raw, '# ' + trickyName + '\n\n> ' + trickyDescription + '\n\nBODY-ONLY-SECRET piano')
 
   // Delete and rebuild the index from changed metadata.
   okWrite(store, [{ action: 'setMeta', path: 'relations.md', description: 'Updated description' }])
@@ -327,12 +318,15 @@ test('expanding root bodies and child files leaves the fixed nine-topic index te
   }))
   okWrite(store, fixedRoots.map(root => ({ action: 'setMeta', ...root })))
 
+  okWrite(store, ROOTS.slice(0, 6).map(root => ({
+    action: 'create', path: root.path.slice(0, -3) + '/seed.md', content: 'seed',
+  })))
   const beforeIndex = store.readIndex()
   const beforeCodePoints = [...beforeIndex].length
   const beforeBytes = Buffer.byteLength(beforeIndex, 'utf8')
   assert.equal(store.summary().index, beforeIndex)
   for (const root of fixedRoots) {
-    assert.ok(beforeIndex.includes(`[${root.name}](${root.path}) — ${root.description}`))
+    assert.ok(beforeIndex.replaceAll(" [Linked notes]", "").includes(`[${root.name}](${root.path}) — ${root.description}`))
   }
 
   const childFiles = ROOTS.slice(0, 6).flatMap((root, index) => (
@@ -394,9 +388,9 @@ test('readActive returns root bodies with metadata, child content in full, and c
   assert.notEqual(changed.version, child.version)
   assert.equal(store.readActive('history.md').version, root.version)
 
-  // Root file on disk carries front matter; readActive hides it.
+  // Title and summary are displayed separately.
   const raw = readFileSync(path.join(store.root, 'history.md'), 'utf8')
-  assert.ok(raw.startsWith('---\nname: "History"\ndescription: "Important experiences"\n---\n\n# Timeline\n'))
+  assert.ok(raw.startsWith('# History\n\n> Important experiences\n\n# Timeline\n'))
   assert.equal(raw.includes('Born in a small town.'), true)
 
   // Empty roots and empty children read as empty strings.
@@ -1204,22 +1198,16 @@ test('capacity limits count Unicode code points, reject with recognisable errors
   assert.deepEqual(baseSnapshot(), before)
 })
 
-test('the dynamic index limit is enforced when externally edited root files would overflow', (t) => {
-  const { env, store } = fresh(t)
+test('maximum-length titles and summaries fit without exposing bodies', (t) => {
+  const {env, store} = fresh(t)
   store.ensure()
-  // This state cannot be produced through the API because name/description
-  // limits already bound a valid index below 3,000; simulate external edits.
-  const huge = 'd'.repeat(200)
   for (const root of ROOTS) {
-    const raw = `---\nname: ${JSON.stringify('Title')}\ndescription: ${JSON.stringify(huge)}\n---\n\nbody`
-    writeFileSync(path.join(store.root, root.path), raw, 'utf8')
+    writeFileSync(path.join(store.root, root.path), '# ' + '🌍'.repeat(60) + '\n\n> ' + '文'.repeat(200) + '\n\nhidden')
   }
-  assert.doesNotThrow(() => store.ensure())
-  // The write path surfaces the same stable error in its ordinary result shape and does not touch anything.
-  const filesBefore = activeDiskFiles(store)
-  const result = store.write({ operations: [{ action: 'create', path: 'notes/x.md', content: 'x' }] })
-  assert.equal(result.ok, true)
-  // A different env value still resolves the same test data.
+  const index = store.readIndex()
+  assert.ok([...index].length <= LIMITS.index)
+  assert.equal(index.match(/文{200}/g).length, 9)
+  assert.doesNotMatch(index, /hidden/)
   assert.equal(memoryFilesDirectory(env), store.root)
 })
 
@@ -1646,7 +1634,7 @@ test('new dynamic index is never persisted and external root edits are immediate
   const memory = memoryFilesDirectory(env)
   assert.equal(existsSync(path.join(memory, 'MEMORY.md')), false)
   const root = path.join(memory, 'values.md')
-  writeFileSync(root, readFileSync(root, 'utf8').replace('No entries yet.', 'Edited outside'), 'utf8')
+  writeFileSync(root, '> Edited outside')
   assert.match(store.readIndex(), /Edited outside/)
 })
 
@@ -1684,17 +1672,16 @@ test('snapshotFiles and restoreFiles round-trip roots and remove absent child fi
   assert.equal(store.readActive('values.md').description, 'Kept metadata')
 })
 
-test('restoreFile changes only its target and rejects invalid root input without side effects', (t) => {
+test('restoreFile changes only its target and accepts plain text', (t) => {
   const { store } = fresh(t)
   store.ensure()
   okWrite(store, [{ action: 'setMeta', path: 'identity.md', name: 'Original', description: 'Description' }, { action: 'create', path: 'a.md', content: 'A' }])
   const before = store.snapshotFiles().files
   assert.deepEqual(store.restoreFile('a.md', 'B'), { ok: true, path: 'a.md' })
   assert.equal(store.readActive('a.md').content, 'B')
-  const bad = store.restoreFile('identity.md', 'broken')
-  assert.equal(bad.ok, false)
-  assert.equal(bad.error, 'invalid_root_file')
-  assert.equal(store.readActive('identity.md').name, 'Original')
+  assert.equal(store.restoreFile('identity.md', 'plain body').ok, true)
+  assert.equal(store.readActive('identity.md').content, 'plain body')
+  assert.equal(store.readActive('identity.md').description, '')
   assert.equal(store.readActive('a.md').content, 'B')
   assert.equal(before.find(file => file.path === 'a.md').content, 'A')
 })
@@ -1723,4 +1710,69 @@ test('snapshotFiles excludes hidden files, journal data and MEMORY.md', (t) => {
   assert.equal(result.ok, true)
   assert.equal(result.files.some(file => file.path.startsWith('.')), false)
   assert.equal(result.files.some(file => file.path === 'MEMORY.md'), false)
+})
+
+test('MT-09: broken delimiter and plain Markdown never block other topics, reads or snapshots', t => {
+  const {store, env} = fresh(t)
+  store.ensure()
+  const target = path.join(store.root, 'identity.md')
+  writeFileSync(path.join(store.root, 'values.md'), '# Values\n\n> Keep old books\n\nprivate detail')
+  for (const raw of ['---\nname: "Test"\ndescription: "work"\n\n到公司坐班', '到公司坐班']) {
+    writeFileSync(target, raw)
+    const next = openStore(env)
+    const index = next.readIndex()
+    assert.match(index, /Keep old books/)
+    assert.doesNotMatch(index, /坐班|private detail|description:/)
+    assert.equal(next.readActive('identity.md').content, raw)
+    assert.equal(next.recall({query:'坐班'}).results[0].path, 'identity.md')
+    const backup = next.snapshotFiles()
+    assert.equal(backup.files.length, 9)
+    assert.equal(backup.files.find(f => f.path === 'identity.md').content, raw)
+    assert.equal(readFileSync(target, 'utf8'), raw)
+  }
+})
+
+test('MT-10 classifies only verified blanks and never exposes unowned or linked bodies', t => {
+  const { store } = fresh(t)
+  store.ensure()
+  const put = (file, text) => {
+    mkdirSync(path.dirname(path.join(store.root, file)), { recursive: true })
+    writeFileSync(path.join(store.root, file), text)
+  }
+  put('material.md', '\uFEFF# Title\r\n\r\n')
+  put('relations.md', '> Summary\n\n')
+  put('identity.md', '# ' + 'x'.repeat(61))
+  put('history.md', '[ref](shared/a.md)')
+  put('ability.md', '[ref](shared/a.md#test)')
+  put('shared/a.md', '[next](./b.md)')
+  put('shared/b.md', '[cycle](a.md) SECRET')
+  put('activities/nested/item.md', 'SECRET')
+  put('interests.md', '[lost](missing.md)')
+  put('values/blank.md', '  \n')
+  put('other.md', 'SECRET')
+  rmSync(path.join(store.root, 'possibilities.md'))
+  put('possibilities/a.md', 'SECRET')
+  const summary = store.summary({ includeOccupancy: true })
+  const index = indexFromFiles(store.snapshotFiles().files)
+  assert.equal(index, summary.index)
+  assert.equal(index, store.readIndex())
+  assert.match(index, /material.md\) \[Empty\]/)
+  assert.match(index, /relations.md\) — Summary/)
+  assert.match(index, /identity.md\) \[Has notes\]/)
+  assert.match(index, /interests.md\) \[Unknown\]/)
+  assert.match(index, /possibilities.md\) \[Missing, Linked notes\]/)
+  assert.equal(index.match(/Linked notes/g).length, 4)
+  assert.equal(index.match(/Other notes/g).length, 1)
+  assert.deepEqual(summary.roots.filter(r=>!r.hasContent).map(r=>r.path), ['material.md','values.md'])
+  assert.doesNotMatch(index, /SECRET|other.md|shared|xxxx/)
+  assert.equal(unknownIndex().match(/Unknown/g).length, 9)
+})
+
+test('MT-10 retains all paths under the code point limit and omits only whole summaries', () => {
+  const files = ROOTS.map(({path}) => ({ path, content: '# ' + '题'.repeat(60) + '\n\n> ' + '🌍'.repeat(200) + '\n\nSECRET' }))
+  const index = indexFromFiles(files)
+  for (const {path} of ROOTS) assert.ok(index.includes('](' + path + ')'))
+  assert.ok([...index].length <= LIMITS.index)
+  assert.doesNotMatch(index, /SECRET|Empty/)
+  assert.equal((index.match(/🌍/gu) ?? []).length % 200, 0)
 })

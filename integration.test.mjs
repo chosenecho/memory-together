@@ -86,15 +86,19 @@ const SCENARIO_FILES = [
   'memory-together-l4-mt-05-fact-and-inference.yaml',
   'memory-together-l4-mt-06-restore-all.yaml',
   'memory-together-l4-mt-06-restore.yaml',
+  'memory-together-l4-mt-09-ptc.yaml',
+  'memory-together-l4-mt-09-standard.yaml',
+  'memory-together-l4-mt-10-linked.yaml',
   'memory-together-l4-ptc-native-files.yaml',
   'memory-together-minimal.yaml',
+  'memory-together-mt-09.yaml',
   'memory-together-ptc.yaml',
   'memory-together-settings.yaml',
   'memory-together-standard.yaml',
 ]
 
 function rootDocument(name, description, body) {
-  return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}`
+  return '# ' + name + '\n\n> ' + description + '\n\n' + body
 }
 
 function writeRoot(rootDir, file, { name, description, body }) {
@@ -728,7 +732,7 @@ test('snapshot failure pauses runtime injection and grants while settings remain
     description: DEFAULT_DESCRIPTION,
     absent: [DESC_V2, BODY_V2, CHILD_BODY_V2, 'interests/piano.md'],
   })
-  assert.ok(text.includes('No entries yet.'))
+  assert.ok(!text.includes('No entries yet.'))
   assert.equal(snapshotManifests(store).length, 1, 'the first turn after clear captures the empty memory')
   assert.deepEqual(host.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
   assert.equal(host.warnings.length, 0)
@@ -793,7 +797,7 @@ test('real SnapshotStore and settings HTTP expose snapshot data, preserve memory
   for (const file of manifest.files) {
     assert.deepEqual(Object.keys(file).sort(), ['path', 'sha256', 'size'])
     assert.match(file.sha256, /^[a-f0-9]{64}$/)
-    assert.ok(Number.isInteger(file.size) && file.size > 0)
+    assert.ok(Number.isInteger(file.size) && file.size >= 0)
   }
   assert.deepEqual(Object.keys(listed.body).sort(), ['items', 'ok'])
 
@@ -977,7 +981,7 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   const rootUrl = new URL('./', import.meta.url)
   const pkg = JSON.parse(readFileSync(new URL('package.json', rootUrl), 'utf8'))
   assert.equal(pkg.name, 'dsh-memory-together')
-  assert.equal(pkg.version, '0.1.1')
+  assert.equal(pkg.version, '0.2.0')
   assert.equal(pkg.type, 'module')
   assert.deepEqual(pkg.exports, {
     '.': './index.mjs',
@@ -1062,8 +1066,8 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
     .filter(file => file.startsWith('memory-together-l4-mt'))
     .map(file => scenarios[file])
   assert.deepEqual(
-    new Set(realScenarios.flatMap(text => [...text.matchAll(/^covers: \[(MT-0[1-6])\]$/gm)].map(match => match[1]))),
-    new Set(['MT-01', 'MT-02', 'MT-03', 'MT-04', 'MT-05', 'MT-06']),
+    new Set(realScenarios.flatMap(text => [...text.matchAll(/^covers: \[(?:MT-02, )?(MT-0[1-69]|MT-10)\]$/gm)].map(match => match[1]))),
+    new Set(['MT-01', 'MT-02', 'MT-03', 'MT-04', 'MT-05', 'MT-06', 'MT-09', 'MT-10']),
   )
   for (const text of realScenarios) {
     assert.match(text, /^level: L4$/m)
@@ -1145,7 +1149,7 @@ for(const action of ['space','off','snapshot-list','snapshot-read','file','all',
   const original=readFileSync(target,'utf8')
   writeFileSync(target,'broken header')
   const http=await startSettings(env)
-  assert.ok(http.warnings.length)
+  assert.equal(http.warnings.length,0)
   if(action==='file'||action==='all'){
     const result=await http.post({action:'snapshot-restore',id,...(action==='file'?{path}:{})})
     assert.equal(result.status,200,result.text)
@@ -1157,7 +1161,7 @@ for(const action of ['space','off','snapshot-list','snapshot-read','file','all',
   }
   const result=await http.post({action,id,path})
   assert.equal(result.status,200,result.text)
-  if(action==='space') assert.equal(result.body.memoryError,'invalid_root_file')
+  if(action==='space') assert.equal(result.body.memory.roots.length,9)
   if(action==='off') assert.equal(isMemoryEnabled(),false)
   if(action==='snapshot-list') assert.equal(result.body.items[0].id,id)
   if(action==='snapshot-read') assert.equal(result.body.content,original)

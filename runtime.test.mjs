@@ -82,7 +82,7 @@ const NATIVE_TOOLS = {
 }
 
 function rootDocument(name, description, body) {
-  return `---\nname: ${JSON.stringify(name)}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}`
+  return '# ' + name + '\n\n> ' + description + '\n\n' + body
 }
 
 function writeRoot(rootDir, file, { name, description, body }) {
@@ -811,6 +811,7 @@ test('expanding root bodies and child files leaves the complete memory context t
     name: root.name,
     description: `Fixed summary ${index + 1}.`,
   }))
+  for (const root of ROOTS.slice(0, 6)) writeChild(store.root, root.path.slice(0, -3) + '/seed.md', 'seed')
   for (const root of fixedRoots) writeRoot(store.root, root.path, { ...root, body: '' })
   await h.start()
 

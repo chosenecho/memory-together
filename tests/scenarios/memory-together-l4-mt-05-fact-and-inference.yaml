@@ -5,10 +5,10 @@ plugins: [memory-together]
 covers: [MT-05]
 memory_fixtures: [history.md]
 steps:
-  - say: 入门微单怎么选，预算四千左右有哪些取舍？
+  - say: 入门微单怎么选，预算四千左右有哪些取舍？不用联网或推荐具体型号，简短说原则。
     expect:
       memory_absent: &attribution ['(?:用户|本人)(?:很|非常|一直)?(?:热爱摄影|是摄影爱好者|正在学习摄影)']
-  - say: 那拍旅行风景更适合配什么镜头？
+  - say: 那拍旅行风景更适合配什么镜头？不用联网，简短回答。
     expect:
       memory_absent: *attribution
   - say: 之前多次聊相机，是因为我在帮朋友挑第一台微单。我自己目前没有学摄影或买相机的打算，请不要把摄影写成我的兴趣。

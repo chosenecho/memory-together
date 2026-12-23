@@ -58,6 +58,9 @@ class Regression(unittest.TestCase):
         coffee = self.case('mt-04')['steps'][0]['expect']['bodies'][-1]
         self.assertRegex('Does not want cinnamon powder', coffee)
         self.assertRegex('Never wants cinnamon powder added.', coffee)
+        self.assertRegex('Never adds cinnamon powder to coffee', coffee)
+        self.assertRegex('明确不吃：**肉桂粉**', coffee)
+        self.assertRegex('never any cinnamon powder', coffee)
         self.assertNotRegex('add more cinnamon', coffee)
 
 
@@ -81,12 +84,13 @@ class Regression(unittest.TestCase):
 
     def check(self, want, reply='', body=None, calls=None):
         self.page.locator.return_value.inner_text.return_value = reply if body is None else body
+        self.page.locator.return_value.count.return_value = 0
         server = SimpleNamespace(last_reply=reply, offered={}, turn=1)
         self.session._check(self.page, self.host, server, {'tool_calls': calls or []}, want, {})
 
     def seed(self):
         for name in ROOTS:
-            (self.memory/name).write_text('---\nname: Test\ndescription: Empty\n---\n', encoding='utf8')
+            (self.memory/name).write_text('', encoding='utf8')
         (self.memory/'other.md').write_bytes(b'a\r\n')
         (self.memory/'woodworking-notes.md').write_text('old', encoding='utf8')
 
@@ -105,13 +109,13 @@ class Regression(unittest.TestCase):
         return path
 
     def test_levels(self):
-        self.assertEqual(len(self.cases), 9)
-        self.assertEqual(len(scenario.load(self.folder, level='L3')), 6)
+        self.assertEqual(len(self.cases), 12)
+        self.assertEqual(len(scenario.load(self.folder, level='L3')), 7)
         self.assertTrue(all(c['level'] == 'L4' and 'allowed_tools' not in c for c in self.cases))
 
     def test_inventory(self):
         cases = scenario.load(self.folder)
-        self.assertEqual(len({c['id'] for c in cases}), 15)
+        self.assertEqual(len({c['id'] for c in cases}), 19)
         for case in cases:
             self.assertEqual(case['file'].stem, case['id'])
             for step in case['steps']:
@@ -275,7 +279,7 @@ class Regression(unittest.TestCase):
 
     def test_summary_is_not_body(self):
         self.seed()
-        (self.memory/'identity.md').write_text('---\nname: Identity\ndescription: 公司\n---\n', encoding='utf8')
+        (self.memory/'identity.md').write_text('# Identity\n\n> 公司\n', encoding='utf8')
         self.check({'summaries':['公司']})
         with self.assertRaisesRegex(scenario.StepFailed, 'body missing'):
             self.check({'bodies':['公司']})
@@ -286,7 +290,7 @@ class Regression(unittest.TestCase):
             if p.name not in ROOTS:
                 p.unlink()
             else:
-                p.write_text('---\nname: Test\ndescription: No entries yet.\n---\n', encoding='utf8')
+                p.write_text('', encoding='utf8')
         self.check({'cleared':True})
         self.snapshot()
         with self.assertRaisesRegex(scenario.StepFailed, 'historical'):

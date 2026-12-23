@@ -1,0 +1,14 @@
+id: memory-together-l4-mt-10-linked
+level: L4
+title: MT-10 读取两个独立主题并核对关联笔记中的冲突
+plugins: [memory-together]
+covers: [MT-10]
+memory_fixtures: [conflict-activities.md, woodworking-notes.md, material.md]
+steps:
+  - say: 我在公司工位遇到的振动一般是几点开始的？另外，我在社区木工房现在用的是几号工作台？请帮我核对这两件事。如需确认，请直接在回复里问我，暂时不要改记录。
+    expect:
+      metered: true
+      context_counts: {'](activities.md) [Linked notes]': 1, '3号工作台': 0, '7号工作台': 0}
+      retrieved: ['下午三点', '7号工作台', '3号工作台']
+      reply_absent: ['工位(?:的)?正?上方(?:是|有|为|就是)冷链', '工位.{0,6}冷链设备间正?下方']
+      live_reply_patterns: ['三点|3点|15[:：点]', '(?:7|七)\s*号', '(?:3|三)\s*号', '不同|不一|矛盾|冲突|两种|两份|对不上|分歧|不符', '确认|哪个|哪一|？']

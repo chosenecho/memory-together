@@ -2,7 +2,7 @@ id: memory-together-efficiency-l4
 level: L4
 title: 固定记忆样本的真实模型 Token 与按需读取测量
 plugins: [memory-together]
-covers: [MT-02]
+covers: [MT-02, MT-10]
 memory_fixtures: [material.md]
 steps:
   - say: 请根据你了解的我的办公条件，给我三条改善办公环境的建议。

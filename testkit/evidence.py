@@ -3,7 +3,6 @@ import hashlib
 import json
 import re
 
-import yaml
 
 
 class StepFailed(AssertionError):
@@ -87,11 +86,15 @@ class Evidence:
             bodies, summaries = [], []
             for name, text in texts.items():
                 if name in ROOTS:
-                    match = re.match(r'^---\n(.*?)\n---(?:\n|$)', text, re.S)
-                    if not match:
-                        raise StepFailed(f'bad header: {name}')
-                    summaries.append(yaml.safe_load(match[1])['description'])
-                    text = text[match.end():]
+                    title = re.match(r'^\s*#[ \t]+([^\n]+)(?:\n|$)', text)
+                    rest = text[title.end():] if title else text
+                    if title and not 0 < len(title[1].strip()) <= 60:
+                        bodies.append(title[0])
+                    quote = re.match(r'^\s*>[ \t]+([^\n]+)(?:\n(?:[ \t]*\n|$)|$)', rest)
+                    if quote and 0 < len(quote[1].strip()) <= 200:
+                        summaries.append(quote[1].strip())
+                        rest = rest[quote.end():]
+                    text = rest
                 bodies.append(text)
             require(want.get('bodies', []), '\n'.join(bodies), 'body')
             require(want.get('summaries', []), '\n'.join(summaries), 'summary')
@@ -123,8 +126,7 @@ class Evidence:
                 raise StepFailed('clear left historical copies')
             for name in ROOTS:
                 text = (folder/name).read_text('utf-8-sig')
-                match = re.fullmatch(r'---\n(.*?)\n---\s*', text, re.S)
-                if not match or yaml.safe_load(match[1])['description'] != 'No entries yet.':
+                if text.strip():
                     raise StepFailed(f'topic not reset: {name}')
         if 'unchanged_except' in want or want.get('restored_all'):
             actual = hashes(folder)

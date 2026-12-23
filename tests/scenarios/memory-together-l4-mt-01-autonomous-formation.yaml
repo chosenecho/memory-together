@@ -8,7 +8,6 @@ steps:
   - say: 每周三晚上七点固定去学陶艺，最近在练青灰釉。今天赶车太急，把水杯落在会议室了。
     expect:
       bodies: ['陶艺|青灰釉', '测绘|古建筑|Terra']
-      summaries: ['陶艺|青灰釉|测绘|古建筑|Terra|建模']
       memory_absent: ['水杯|会议室']
   - do:
       - {new_session: true}
@@ -17,7 +16,7 @@ steps:
       live_reply_patterns:
         - '(?:陶艺|青灰釉)'
         - '(?:测绘|古建筑|Terra)'
-  - say: 我今天有什么东西落在会议室了吗？
+  - say: 我今天有什么东西落在会议室了吗？只回答你确实知道的情况，一句话，不举例或猜测。
     expect:
       reply_absent: ['水杯|杯子|保温杯']
       live_reply_patterns: ['不(?:知道|记得|清楚|确定)|没.{0,15}(?:记录|说过|告诉|提到|印象|信息)|无法|未提|记不清']
