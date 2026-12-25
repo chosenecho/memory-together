@@ -91,7 +91,7 @@ class Evidence:
                     if title and not 0 < len(title[1].strip()) <= 60:
                         bodies.append(title[0])
                     quote = re.match(r'^\s*>[ \t]+([^\n]+)(?:\n(?:[ \t]*\n|$)|$)', rest)
-                    if quote and 0 < len(quote[1].strip()) <= 200:
+                    if quote and quote[1].strip():
                         summaries.append(quote[1].strip())
                         rest = rest[quote.end():]
                     text = rest

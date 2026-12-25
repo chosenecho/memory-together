@@ -308,7 +308,7 @@ test('MT-09: independently derive optional title and summary without leaking bod
     ['> Short',fallback,'Short',''],
     ['\uFEFF\r\n# Title\r\n\r\n> Short\r\n\r\nA\r\nB','Title','Short','A\r\nB'],
     ['# '+tooLong+'\n> Short\n\nBody',fallback,'Short','# '+tooLong+'\n\nBody'],
-    ['# Title\n> '+'字'.repeat(201),'Title','','> '+'字'.repeat(201)],
+    ['# Title\n> '+'字'.repeat(201),'Title','字'.repeat(201),''],
     ['> line 1\n> line 2',fallback,'','> line 1\n> line 2'],
     ['> quote\nmore',fallback,'','> quote\nmore'],
     ['Body\n\n> private',fallback,'','Body\n\n> private'],
@@ -319,9 +319,28 @@ test('MT-09: independently derive optional title and summary without leaking bod
     assert.deepEqual([actual.name,actual.description,actual.content],[name,description,content])
     const index=store.readIndex()
     assert.ok(index.includes('['+name+'](identity.md)'))
-    assert.doesNotMatch(index,/private|Body|Only text|line 1|quote|字|🌍/)
+    if (description) assert.ok(index.includes(description))
+    assert.doesNotMatch(index,/private|Body|Only text|line 1|quote|🌍/)
     assert.equal(store.snapshotFiles().files.find(x=>x.path==='identity.md').content,raw)
   }
+})
+
+test('over-budget summary stays readable, searchable and recoverable without leaking into the index', async t => {
+  const {store, s, file, capture} = await fixture(t)
+  const description = '🌍'.repeat(3000) + 'FIND_ME'
+  const raw = '> ' + description + '\n\nPrivate body'
+  await fs.writeFile(file('identity.md'), raw)
+  const id = await capture()
+  const index = store.readIndex()
+  assert.match(index, /identity\.md\) \[Has notes\]/)
+  assert.doesNotMatch(index, /🌍|FIND_ME|Private body/)
+  assert.equal(store.readActive('identity.md').description, description)
+  assert.equal(store.recall({query: 'FIND_ME'}).results[0].path, 'identity.md')
+  await fs.writeFile(file('identity.md'), '> Updated')
+  assert.match(store.readIndex(), /Updated/)
+  assert.equal((await s.restore(id, {path: 'identity.md'})).ok, true)
+  assert.equal(await fs.readFile(file('identity.md'), 'utf8'), raw)
+  assert.equal(store.readIndex(), index)
 })
 
 test('MT-09: raw backup bypasses index, preserves BOM and restores original bytes after restart', async t=>{

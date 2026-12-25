@@ -981,9 +981,11 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   const rootUrl = new URL('./', import.meta.url)
   const pkg = JSON.parse(readFileSync(new URL('package.json', rootUrl), 'utf8'))
   assert.equal(pkg.name, 'dsh-memory-together')
-  assert.equal(pkg.version, '0.2.2')
+  assert.equal(pkg.version, '0.3.0')
   assert.equal(pkg.type, 'module')
   assert.deepEqual(pkg.exports, {
+    './locale/en.json': './locale/en.json',
+    './locale/zh.json': './locale/zh.json',
     '.': './index.mjs',
     './runtime': './runtime.mjs',
     './client': './client.js',
@@ -999,6 +1001,8 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   assert.equal(pkg.scripts.check, 'node tests/check-plugin.mjs')
 
   for (const file of [
+    'locale/en.json',
+    'locale/zh.json',
     'icons/icon.png',
     'cordis.patch.yml',
     'index.mjs',

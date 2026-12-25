@@ -130,7 +130,6 @@ test('exports fixed constants and resolves the new data directories only', (t) =
   assert.equal(DEFAULT_DESCRIPTION, '')
   assert.deepEqual({ ...LIMITS }, {
     name: 60,
-    description: 200,
     index: 3000,
     file: 32000,
     total: 500000,
@@ -380,7 +379,7 @@ test('readActive returns root bodies with metadata, child content in full, and c
   assert.deepEqual(child, { ok: true, path: 'notes/first.md', content: 'Child content\nsecond line', version: child.version })
   assert.equal(
     store.summary().totalChars,
-    [...'# Timeline\nBorn in a small town.'].length + [...'Child content\nsecond line'].length,
+    root.description.length + [...'# Timeline\nBorn in a small town.'].length + [...'Child content\nsecond line'].length,
   )
   okWrite(store, [{ action: 'append', path: 'notes/first.md', text: '\nthird line' }])
   const changed = store.readActive('notes/first.md')
@@ -1145,23 +1144,20 @@ test('capacity limits count Unicode code points, reject with recognisable errors
   assert.deepEqual(baseSnapshot(), before)
   assert.equal(store.readActive('values.md').name, '😀'.repeat(LIMITS.name))
 
-  // description limit: 200 code points, on every root-editing action.
-  okWrite(store, [{ action: 'replace', path: 'values.md', content: 'kept', description: '😀'.repeat(LIMITS.description) }])
-  assert.equal(store.readActive('values.md').description, '😀'.repeat(LIMITS.description))
-  before = baseSnapshot()
-  for (const operation of [
-    { action: 'setMeta', path: 'values.md', description: 'd'.repeat(LIMITS.description + 1) },
-    { action: 'append', path: 'values.md', text: '', description: 'd'.repeat(LIMITS.description + 1) },
-    { action: 'patch', path: 'values.md', oldText: 'kept', newText: 'kept', description: 'd'.repeat(LIMITS.description + 1) },
-    { action: 'replace', path: 'values.md', content: 'kept', description: 'd'.repeat(LIMITS.description + 1) },
-  ]) {
-    failure = failedWrite(store, [{ action: 'create', path: 'good.md', content: 'good' }, operation], 'description_too_long')
-    assert.equal(failure.details.path, 'values.md')
-    assert.equal(failure.details.field, 'description')
-    assert.equal(failure.details.length, LIMITS.description + 1)
-    assert.equal(failure.details.limit, LIMITS.description)
-    assert.deepEqual(baseSnapshot(), before)
+  // Summaries share the existing content limits with the body.
+  for (const length of [200, 201, 900]) {
+    const description = '😀'.repeat(length)
+    okWrite(store, [{ action: 'replace', path: 'values.md', content: 'kept', description }])
+    assert.equal(store.readActive('values.md').description, description)
+    assert.ok(store.readIndex().includes(description))
   }
+  before = baseSnapshot()
+  failure = failedWrite(store, [
+    { action: 'create', path: 'good.md', content: 'good' },
+    { action: 'setMeta', path: 'values.md', description: 'd'.repeat(LIMITS.file - 3) },
+  ], 'file_too_long')
+  assert.equal(failure.details.length, LIMITS.file + 1)
+  assert.deepEqual(baseSnapshot(), before)
 
   // total limit: 16 files of 32,000 = 512,000 > 500,000, and none of them are written.
   const sixteen = Array.from({ length: 16 }, (_, index) => ({
@@ -1188,6 +1184,7 @@ test('capacity limits count Unicode code points, reject with recognisable errors
   }))
   okWrite(store, exactTotal)
   assert.equal(store.summary().totalChars, LIMITS.total)
+  failedWrite(store, [{ action: 'setMeta', path: 'values.md', description: 'x' }], 'total_too_long')
   // One more character crosses the limit and rolls back.
   before = baseSnapshot()
   failure = failedWrite(store, [
@@ -1775,4 +1772,23 @@ test('MT-10 retains all paths under the code point limit and omits only whole su
   assert.ok([...index].length <= LIMITS.index)
   assert.doesNotMatch(index, /SECRET|Empty/)
   assert.equal((index.match(/🌍/gu) ?? []).length % 200, 0)
+})
+
+test('shared index fits exactly, skips whole summaries and keeps topic order on overflow', () => {
+  const render = (...summaries) => indexFromFiles(ROOTS.map(({ path }, i) => ({
+    path, content: summaries[i] ? '> ' + summaries[i] : '',
+  })))
+  const short = 'Later topic'
+  const size = LIMITS.index - [...render('x', short)].length + 1
+  const long = '🌍'.repeat(size)
+  const exact = render(long, short)
+  assert.equal([...exact].length, LIMITS.index)
+  assert.ok(exact.includes(long) && exact.indexOf(long) < exact.indexOf(short))
+  const over = render(long + 'x', short)
+  assert.doesNotMatch(over, /🌍/)
+  assert.match(over, /material\.md\) \[Has notes\]/)
+  assert.ok(over.includes(short))
+  const tied = render('a'.repeat(1500), 'b'.repeat(1500), short)
+  assert.ok(tied.includes('a'.repeat(1500)) && !tied.includes('bb') && tied.includes(short))
+  for (const { path } of ROOTS) assert.ok(tied.includes('](' + path + ')'))
 })

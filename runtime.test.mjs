@@ -66,7 +66,7 @@ const GUIDANCE = readFileSync(new URL('./guidance.md', import.meta.url), 'utf8')
   .trim()
 const ROOT_NAME = 'Interests and desires'
 const DESC_V1 = 'Learning piano; weekly lesson on Wednesday.'
-const DESC_V2 = 'Piano practice, music theory, and Chopin.'
+const DESC_V2 = 'Piano practice, music theory, and Chopin. ' + '🎹'.repeat(201)
 const BODY_V1 = 'ROOT_BODY_SENTINEL_ALPHA Learning piano, with a weekly lesson on Wednesday.'
 const BODY_V2 = 'ROOT_BODY_SENTINEL_GAMMA Piano and music theory.'
 const CHILD_V1 = 'CHILD_BODY_SENTINEL_BETA Chopin nocturnes.'

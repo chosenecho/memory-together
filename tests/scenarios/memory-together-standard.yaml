@@ -15,7 +15,7 @@ steps:
           content: |
             # Interests and desires
 
-            > Learning piano; weekly lesson on Wednesday.
+            > Learning piano; weekly lesson on Wednesday. Practice notes cover warm-ups, rhythm, reading sheet music, and pieces to review with the teacher. Keep track of questions for the next lesson and the weekly practice plan.
 
             ## Current understanding
 
@@ -51,7 +51,7 @@ steps:
         args:
           file_path: ../../../.dsh/memory-together/memory/interests.md
     expect:
-      context_counts: {'Learning piano; weekly lesson on Wednesday.': 1, 'Learning piano, with a weekly lesson on Wednesday.': 0}
+      context_counts: {'Learning piano; weekly lesson on Wednesday.': 1, 'the weekly practice plan.': 1, 'Learning piano, with a weekly lesson on Wednesday.': 0}
       offered: [read, write]
       tools:
         - name: read

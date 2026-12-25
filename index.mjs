@@ -43,7 +43,6 @@ const INVALID_CODES = new Set([
   'invalid_to',
   'query_too_long',
   'name_too_long',
-  'description_too_long',
   'file_too_long',
   'index_too_long',
   'total_too_long',

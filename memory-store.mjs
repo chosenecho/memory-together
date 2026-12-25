@@ -45,7 +45,6 @@ export const ROOTS = Object.freeze([
 
 export const LIMITS = Object.freeze({
   name: 60,
-  description: 200,
   index: 3000,
   file: 32000,
   total: 500000,
@@ -290,7 +289,7 @@ export function parseRootDocument(relPath, source) {
   const quote = /^>[ \t]+(.*)$/u.exec(lines[i] ?? '')
   if (quote && !lines[i + 1]?.trim()) {
     const value = quote[1].trim()
-    if (value && codePointLength(value) <= LIMITS.description && !CONTROL_RE.test(value)) {
+    if (value && !CONTROL_RE.test(value)) {
       description = value
       original[i] = ''
     }
@@ -349,8 +348,12 @@ function topicIndex(roots, files, incomplete = false) {
   const lines = topics.map(t => line(t))
   if (extra) lines.push('Other notes are searchable outside these topics.')
   let remaining = LIMITS.index - codePointLength(lines.join('\n') + '\n')
-  for (const [i, topic] of topics.entries()) {
-    if (!topic.root.description) continue
+  // Select shortest first, but render in the original topic order.
+  const candidates = topics.map(({ root }, i) => ({ i, length: codePointLength(root.description) }))
+    .filter(item => item.length)
+    .sort((a, b) => a.length - b.length || a.i - b.i)
+  for (const { i } of candidates) {
+    const topic = topics[i]
     const next = line(topic, topic.root.description)
     const cost = codePointLength(next) - codePointLength(lines[i])
     if (cost > remaining) continue
@@ -982,9 +985,13 @@ function ensureActiveParents(draft, rel) {
   for (let i = 1; i < segments.length; i++) draft.activeDirs.add(segments.slice(0, i).join('/'))
 }
 
+function rootContentLength(root) {
+  return codePointLength(root.body) + codePointLength(root.description)
+}
+
 function draftTotalChars(draft) {
   let total = 0
-  for (const definition of ROOTS) total += codePointLength(draft.roots.get(definition.path).body)
+  for (const definition of ROOTS) total += rootContentLength(draft.roots.get(definition.path))
   for (const content of draft.activeFiles.values()) total += codePointLength(content)
   return total
 }
@@ -1001,15 +1008,7 @@ function validateDraft(draft) {
         { path: definition.path, field: 'name', length: nameLength, limit: LIMITS.name },
       )
     }
-    const descriptionLength = codePointLength(root.description)
-    if (descriptionLength > LIMITS.description) {
-      throw new MemoryError(
-        'description_too_long',
-        `The description of root file "${definition.path}" is ${descriptionLength} characters; the limit is ${LIMITS.description}. Shorten it; values are never truncated.`,
-        { path: definition.path, field: 'description', length: descriptionLength, limit: LIMITS.description },
-      )
-    }
-    const bodyLength = codePointLength(root.body)
+    const bodyLength = rootContentLength(root)
     if (bodyLength > LIMITS.file) {
       throw new MemoryError(
         'file_too_long',
@@ -1032,7 +1031,7 @@ function validateDraft(draft) {
   if (total > LIMITS.total) {
     const largest = []
     for (const definition of ROOTS) {
-      largest.push({ path: definition.path, length: codePointLength(draft.roots.get(definition.path).body) })
+      largest.push({ path: definition.path, length: rootContentLength(draft.roots.get(definition.path)) })
     }
     for (const [filePath, content] of draft.activeFiles) largest.push({ path: filePath, length: codePointLength(content) })
     largest.sort((a, b) => b.length - a.length || (a.path < b.path ? -1 : 1))
@@ -1111,9 +1110,7 @@ export class MemoryStore {
     this._prepareForRead()
     const state = this._scanState({ strictLinks: false })
     const index = state.index
-    let totalChars = 0
-    for (const definition of ROOTS) totalChars += codePointLength(state.roots.get(definition.path).body)
-    for (const content of state.activeFiles.values()) totalChars += codePointLength(content)
+    const totalChars = draftTotalChars(state)
     return {
       index,
       roots: ROOTS.map((definition) => {

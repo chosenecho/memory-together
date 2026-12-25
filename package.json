@@ -1,17 +1,21 @@
 {
   "name": "dsh-memory-together",
-  "version": "0.2.2",
-  "description": "A quiet, self-maintained long-term memory plugin for DeepSeek Harness",
+  "version": "0.3.0",
+  "description": "Let AI organize long-term memories as you chat. Review, manage, or restore them at any time.",
   "type": "module",
   "private": false,
   "icon": "./icons/icon.png",
   "exports": {
+    "./locale/en.json": "./locale/en.json",
+    "./locale/zh.json": "./locale/zh.json",
     ".": "./index.mjs",
     "./runtime": "./runtime.mjs",
     "./client": "./client.js",
     "./package.json": "./package.json"
   },
   "files": [
+    "locale/en.json",
+    "locale/zh.json",
     "icons/icon.png",
     "cordis.patch.yml",
     "index.mjs",
