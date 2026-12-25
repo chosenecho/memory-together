@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "一起记忆",
-    "description": "让 AI 在日常对话中整理长期记忆，随时查看、管理或恢复。"
+    "description": "让 AI 记住你的偏好和项目进展，换个对话也能接着聊。你可以随时查看、纠正或删除记忆。",
+    "detail": "locale/zh.md"
   }
 }

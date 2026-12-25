@@ -1,7 +1,7 @@
 {
   "name": "dsh-memory-together",
-  "version": "0.3.0",
-  "description": "Let AI organize long-term memories as you chat. Review, manage, or restore them at any time.",
+  "version": "0.3.1",
+  "description": "Keep track of preferences and projects across chats. Review, correct, or delete memories at any time.",
   "type": "module",
   "private": false,
   "icon": "./icons/icon.png",
@@ -16,6 +16,8 @@
   "files": [
     "locale/en.json",
     "locale/zh.json",
+    "locale/en.md",
+    "locale/zh.md",
     "icons/icon.png",
     "cordis.patch.yml",
     "index.mjs",
