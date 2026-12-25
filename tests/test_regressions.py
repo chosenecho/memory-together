@@ -110,12 +110,12 @@ class Regression(unittest.TestCase):
 
     def test_levels(self):
         self.assertEqual(len(self.cases), 12)
-        self.assertEqual(len(scenario.load(self.folder, level='L3')), 7)
+        self.assertEqual(len(scenario.load(self.folder, level='L3')), 8)
         self.assertTrue(all(c['level'] == 'L4' and 'allowed_tools' not in c for c in self.cases))
 
     def test_inventory(self):
         cases = scenario.load(self.folder)
-        self.assertEqual(len({c['id'] for c in cases}), 19)
+        self.assertEqual(len({c['id'] for c in cases}), 20)
         for case in cases:
             self.assertEqual(case['file'].stem, case['id'])
             for step in case['steps']:

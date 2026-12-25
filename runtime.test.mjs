@@ -802,6 +802,34 @@ test('first assembly awaits snapshot capture, injects guidance + absolute direct
   assert.equal(h.warnings.length, 0)
 })
 
+test('an omitted summary returns on the next turn when another topic frees space', async t => {
+  const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  store.ensure()
+  const long = 'Project A ' + '🌍'.repeat(1600)
+  const short = 'Project B ' + '字'.repeat(1400)
+  writeRoot(store.root, 'activities.md', { name: 'Projects', description: long, body: 'PRIVATE_BODY' })
+  writeRoot(store.root, 'values.md', { name: 'Values', description: short, body: 'OTHER_BODY' })
+  const original = readFileSync(join(store.root, 'activities.md'), 'utf8')
+  await h.start()
+  const agent = h.makeAgent({ id: 'budget-refresh', preset: 'standard', mode: 'workspace-write' })
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent, 1)
+  const first = memoryContext(await h.assemble(agent)).text
+  assert.ok(first.includes(short))
+  assert.match(first, /\[Projects\]\(activities\.md\) \[Has notes\]/)
+  assert.doesNotMatch(first, /Project A|🌍|PRIVATE_BODY|OTHER_BODY/)
+
+  writeRoot(store.root, 'values.md', { name: 'Values', description: 'Concise', body: 'OTHER_BODY' })
+  h.endTurn(agent, 1)
+  h.beginTurn(agent, 2)
+  const next = memoryContext(await h.assemble(agent)).text
+  assert.ok(next.includes(long))
+  assert.match(next, /Concise/)
+  assert.doesNotMatch(next, /Project B|PRIVATE_BODY|OTHER_BODY/)
+  assert.equal(readFileSync(join(store.root, 'activities.md'), 'utf8'), original)
+})
+
 test('expanding root bodies and child files leaves the complete memory context text and size unchanged', async t => {
   const h = createRuntimeHost(t)
   const store = new MemoryStore()

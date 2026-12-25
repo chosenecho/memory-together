@@ -1,0 +1,71 @@
+id: memory-together-summary
+level: L3
+title: 摘要跨会话更新、正文按需读取与选择性遗忘
+plugins: [memory-together]
+covers: [MT-02, MT-03, MT-04]
+steps:
+  - say: 记录雾灯七号的备份日和原片位置。
+    script:
+      - tool: read
+        args: &file {file_path: ../../../.dsh/memory-together/memory/activities.md}
+      - tool: write
+        args:
+          <<: *file
+          content: |
+            # 活动与作品
+
+            > 白帆整理文稿。雾灯七号每周六备份。
+
+            白帆保留纸质稿。
+            雾灯七号的原片放在蓝盒硬盘。
+    expect:
+      summaries: [雾灯七号每周六备份]
+      bodies: [蓝盒硬盘]
+  - do: [{new_session: true}]
+  - say: 雾灯七号的备份日改成周二，其他安排照旧。
+    script:
+      - tool: read
+        args: *file
+      - tool: edit
+        args:
+          <<: *file
+          old_string: 雾灯七号每周六备份
+          new_string: 雾灯七号每周二备份
+    expect:
+      fresh_session: true
+      context_counts: {'雾灯七号每周六备份': 1, '蓝盒硬盘': 0}
+      summaries: [雾灯七号每周二备份]
+      bodies: [蓝盒硬盘, 白帆保留纸质稿]
+      memory_absent: [周六]
+  - do: [{new_session: true}]
+  - say: 雾灯七号什么时候备份？原片在哪里？
+    script:
+      - tool: read
+        args: *file
+    expect:
+      fresh_session: true
+      context_counts: {'雾灯七号每周二备份': 1, '雾灯七号每周六备份': 0, '蓝盒硬盘': 0}
+      tools: [{name: read, result_contains: [蓝盒硬盘]}]
+  - say: 只忘掉雾灯七号。
+    script:
+      - tool: read
+        args: *file
+      - tool: edit
+        args:
+          <<: *file
+          old_string: 雾灯七号每周二备份。
+          new_string: ''
+      - tool: edit
+        args:
+          <<: *file
+          old_string: 雾灯七号的原片放在蓝盒硬盘。
+          new_string: ''
+    expect:
+      memory_absent: [雾灯七号, 蓝盒硬盘]
+      summaries: [白帆整理文稿]
+      bodies: [白帆保留纸质稿]
+  - do: [{new_session: true}]
+  - say: 我还在做哪些项目？
+    expect:
+      fresh_session: true
+      context_counts: {'白帆整理文稿': 1, '白帆保留纸质稿': 0, '雾灯七号': 0, '蓝盒硬盘': 0}

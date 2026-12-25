@@ -95,6 +95,7 @@ const SCENARIO_FILES = [
   'memory-together-ptc.yaml',
   'memory-together-settings.yaml',
   'memory-together-standard.yaml',
+  'memory-together-summary.yaml',
 ]
 
 function rootDocument(name, description, body) {
