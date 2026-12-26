@@ -18,6 +18,10 @@
 
 AI 可能换一种说法记录偏好，也可能没有写入。搜索无结果时，可以打开主题查看正文。插件不会在聊天里弹出保存提示。
 
+[周末读书会实机示例](https://github.com/ChosenEcho/try-together/blob/main/document/showcase/README.md#一起记忆) · [下载 21 秒演示](https://raw.githubusercontent.com/ChosenEcho/try-together/main/document/showcase/memory.mp4)　示例使用脚本模型。
+
+[![一起记忆 · 搜索读书会](https://raw.githubusercontent.com/ChosenEcho/try-together/main/document/showcase/memory-search.png)](https://github.com/ChosenEcho/try-together/blob/main/document/showcase/README.md#一起记忆)
+
 <a id="安装与升级到-040"></a>
 
 ## 安装与升级
