@@ -12,6 +12,7 @@
 
 ```sh
 python -m pip install PyYAML==6.0.2 playwright==1.61.0
+npm ci --ignore-scripts
 npm run regression
 ```
 
@@ -25,7 +26,7 @@ npm run regression
 | 工具自检 | 独立运行基线比较的反例和 `tests/test_regressions.py`。后者只验证场景执行器，不代表运行了真实宿主。 |
 
 快速复现新增业务用例可运行 `node --test product-regression.test.mjs`。
-CI 的 push 到 main 和 PR 使用相同的完整命令，失败返回非零退出码。控制台列出差异，GitHub 作业摘要显示数量。完整本地结果在 `.regression/report.json`，包含实际执行的步骤、环境、用例、差异、包摘要或失败原因。此文件不进 Git，每次运行覆盖。Windows 上仅文件符号链接保护用例因创建文件链接报 EPERM 时允许单列跳过。Linux CI 仍要求该用例通过。
+CI 的 push 到 main、alpha 和 PR 使用相同的完整命令，失败返回非零退出码。控制台列出差异，GitHub 作业摘要显示数量。完整本地结果在 `.regression/report.json`，包含实际执行的步骤、环境、用例、差异、包摘要或失败原因。此文件不进 Git，每次运行覆盖。Windows 上仅文件符号链接保护用例因创建文件链接报 EPERM 时允许单列跳过。Linux CI 仍要求该用例通过。
 
 ### 比较与变更
 

@@ -141,6 +141,9 @@
       "unreadable committed journal cannot resurrect cleared personal data"
     ],
     "runtime.test.mjs": [
+      "alpha.2 detached shell keeps its own writer until removal or unload",
+      "alpha.2 disposed session cannot reopen while prompt middleware is pending",
+      "alpha.2 fork isolates grants and compaction retry keeps the literal turn index until unload",
       "an omitted summary returns on the next turn when another topic frees space",
       "expanding root bodies and child files leaves the complete memory context text and size unchanged",
       "failed release before failed capture, persistent=false",
@@ -222,11 +225,11 @@
   },
   "testSources": {
     "client.test.mjs": "60f47992d4b8e5fade3379e12f474659d7184c0f17ea4377b3b391bbe75abc33",
-    "integration.test.mjs": "a95443d061f7f888b634db513329cc5d9693401fa844354b3929afed7eb2184d",
+    "integration.test.mjs": "9d414efe91032d623f321bfb6d8ad63be2d1f03d9dc9e1bc1af112f668b0f48a",
     "memory-store.test.mjs": "cf5f77d316ffd27492d183965cffbe477d1fe8f35dcc1368a968ab50063062f6",
     "product-regression.test.mjs": "257f543281d420d63245f5672f330524c94da4b83fa86a5236549686ff5a82a9",
     "regression.test.mjs": "53ed246de5becdad058e59a4d808c7ad48fcc7a7e7dbf6d30b2e5d4d42d2a5a0",
-    "runtime.test.mjs": "d3fd6f85274323d68acc534a32617637692d10dda6f28a3bd5327e6543887fa9",
+    "runtime.test.mjs": "6d4706dddbc8f0686a39847b4e3543657f967e1ade782d1617b416dc36704029",
     "settings.test.mjs": "48054dfbd2141dddb1c50592e1f1791b053a5f43724fb9f2d5bfd506fb101a57",
     "snapshots.test.mjs": "d5e79648b183a54206a6040f913835dfe3442a5c19167736afb4be6f2d19d78a",
     "tests/check-plugin.mjs": "c1c586921ba256045736ca1ac671a4f08f92c7aebebe4126f71e1b55cc23dc68",

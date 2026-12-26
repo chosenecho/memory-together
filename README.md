@@ -26,18 +26,12 @@ AI 可能换一种说法记录偏好，也可能没有写入。搜索无结果�
 
 ## 安装与升级
 
-[0.4.0 版](https://github.com/ChosenEcho/memory-together/blob/main/CHANGELOG.md)适用于 **DeepSeek Harness Web `0.3.0-rc.1` 至 `0.3.0-rc.5`**，需要 Node.js 24 或更高版本。本指南以 Web 配置为例。
+本分支的 `dsh-memory-together` 0.4.0 仅适用于 **DeepSeek Harness Web `0.4.0-alpha.2`**，需要 Node.js 24 或更高版本。本指南以 Web 配置为例。
 
 1. **升级前备份。** 确认当前 profile 和 `$DSH_HOME`（默认 `~/.dsh`）。等写入结束，退出 Harness，把 profile 和整个 `$DSH_HOME/memory-together/` 复制到受保护的位置。升级无需清空记忆。
 2. **从 Explore 切换时先停用旧插件** `dsh-explore-together`，不要同时启用两者。一起记忆不会读取、迁移或删除 Explore 数据。需要沿用的偏好可在新对话里重新告诉 AI。
-3. 在「插件 → 发现 → 添加索引源」中添加系列索引 `https://chosenecho.github.io/dsh-plugin-index/index.json`，刷新后搜索「一起记忆」。核对包名 `dsh-memory-together`，首次安装后启用，已有同名包且显示「更新」时选择更新。
-4. 完整重启 Harness，核对插件版本和「设置 → 一起记忆」中的开关、主题、关联笔记及历史快照。若旧记忆意外变空，先停止写入，保留现场和备份，核对 profile 与 `$DSH_HOME`。
-
-也可单独用 GitHub 标签安装。以下以 `web` profile 为例。已装同名包时，备份后先按[卸载与回退](#卸载与回退)移除旧包，保留数据目录。装好后同样重启并核对。
-
-```sh
-dsh plugin --profile web add github:ChosenEcho/memory-together#v0.4.0
-```
+3. 在 alpha 工作树运行 `npm ci --ignore-scripts` 和 `npm pack`。同版本的旧标签和公开索引包可能面向其他宿主。已装同名包时先按[卸载与回退](#卸载与回退)移除旧包，保留数据目录。
+4. 在目标隔离 profile 安装刚打包的文件，例如 `dsh plugin --profile web add "<绝对路径>/dsh-memory-together-0.4.0.tgz"`。完整重启 Harness，核对「设置 → 一起记忆」中的开关、主题、关联笔记及历史快照。若旧记忆意外变空，先停止写入，保留现场和备份，核对 profile 与 `$DSH_HOME`。
 
 <a id="核心体验"></a>
 <a id="检索与维护"></a>
@@ -104,7 +98,7 @@ dsh plugin --profile web add github:ChosenEcho/memory-together#v0.4.0
 
 - **卸载并保留数据**时，等写入结束，备份后在插件管理中移除 `dsh-memory-together`，或执行 `dsh plugin --profile web remove dsh-memory-together`，再重启 Harness。卸载默认保留本地目录。
 - 要**彻底删除本地插件数据**，卸载前先按上文永久清空。卸载并退出 Harness 后，核对实际 `$DSH_HOME`，只删除其中的 `memory-together/` 目录。另存的备份需单独处理。
-- **回退版本**时，先保留现有目录副本，移除当前包，将安装命令中的 `v0.4.0` 换成之前使用的标签。若需还原数据，在 Harness 停止时恢复升级前的整份备份，另行处理升级后新增的内容。重启后核对。回到 Explore 前须先停用一起记忆，新记忆不会转入 Explore。
+- **回退版本**时，先保留现有目录副本，移除当前包，恢复之前配套的宿主版本并安装原插件包。若需还原数据，在 Harness 停止时恢复升级前的整份备份，另行处理升级后新增的内容。重启后核对。回到 Explore 前须先停用一起记忆，新记忆不会转入 Explore。
 
 <a id="已知限制"></a>
 

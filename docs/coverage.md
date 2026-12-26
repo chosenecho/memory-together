@@ -2,7 +2,7 @@
 
 范围为 [PRD](PRD.md) 与 [设置界面](ui-design.md) 的工程断言。执行入口和分层见 [测试与验收](testing.md)。表中英文文件名省略 `.test.mjs`，括号内为可搜索的用例名片段。P01–P18 对应 [product-regression.test.mjs](../product-regression.test.mjs) 中的 `MT-Pxx`，同一编号按场景展开。
 
-新增用例用 Node.js 24 执行 `node --test product-regression.test.mjs`。[存储夹具](../tests/product/library.mjs) 使用临时库、真实设置路由、运行时、文件和快照，替代宿主事件、授权登记、文件锁与原子写接口。[页面夹具](../tests/product/page.mjs) 加载原始客户端，调用注册页的事件与副作用，检查组件参数、请求和回读结果。以下是覆盖清单，每次执行结果以当次报告为准。
+新增用例用 Node.js 24 执行 `node --test product-regression.test.mjs`。[存储夹具](../tests/product/library.mjs) 使用临时库、真实设置路由、运行时、文件和快照，替代宿主事件、授权登记、文件锁与原子写接口。[页面夹具](../tests/product/page.mjs) 加载原始客户端，调用注册页的事件与副作用，检查组件参数、请求和回读结果。runtime 的 alpha.2 用例模拟 Fork、同轮压缩重试、卸载、异步销毁和后台任务转移，未运行真实宿主。以下是覆盖清单，每次执行结果以当次报告为准。
 
 ## PRD
 

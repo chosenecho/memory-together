@@ -126,14 +126,14 @@ export async function apply(ctx, config = {}) {
   // Keep the original disposer until the host confirms revocation.
   const grants = new Map()
   const trackedShellJobs = new Set()
-  const activeShellCalls = new Map()
+  const activeShellCalls = new Set()
   let disposed = false
   let generation = 0
   const hasPresetRegistry = typeof ctx?.agentPresets?.composedPreset === 'function'
     || typeof ctx?.agentPresets?.presetForSession === 'function'
 
   const agentAllowed = agent => {
-    if (!enabled) return false
+    if (!agent?.session || !enabled) return false
     if (!hasPresetRegistry) return true
     const preset = resolveAgentPreset(ctx?.agentPresets, agent)
     return typeof preset === 'string' && allowed.has(preset)
@@ -159,13 +159,16 @@ export async function apply(ctx, config = {}) {
     for (const session of [...grants.keys()]) releaseGrant(session)
   }
 
+  const closeTurn = state => {
+    if (!state) return
+    state.open = false
+    state.text = ''
+    if (state.entry) state.entry.text = ''
+  }
+
   const forget = session => {
     if (!session) return
-    const state = states.get(session)
-    if (state) {
-      state.open = false
-      state.text = ''
-    }
+    closeTurn(states.get(session))
     states.delete(session)
     releaseGrant(session)
   }
@@ -182,8 +185,7 @@ export async function apply(ctx, config = {}) {
     }
     const state = states.get(agent?.session)
     if (state && state.revision !== gate.revision) {
-      state.open = false
-      state.text = ''
+      closeTurn(state)
       releaseGrant(agent.session)
       return false
     }
@@ -283,7 +285,7 @@ export async function apply(ctx, config = {}) {
     order: 500,
     required: true,
     interpolate: false,
-    text: context => textForAgent(context?.agent),
+    text: context => context?.signal?.aborted ? '' : textForAgent(context?.agent),
   })
 
   const disposers = [offContext]
@@ -294,26 +296,31 @@ export async function apply(ctx, config = {}) {
   }
 
   listen('system-prompt/assemble', async (_presentation, context, next) => {
+    // Downstream middleware may outlive this turn, session or plugin.
+    const agent = context?.agent
+    const session = agent?.session
+    const turn = session && !disposed ? stateFor(session) : undefined
+    const startedIn = generation
     const assembly = await next()
     try {
-      const agent = context?.agent
-      if (!agent || !reconcile(agent) || context.signal?.aborted || !agentAllowed(agent)) {
+      if (!turn || startedIn !== generation || states.get(session) !== turn
+          || !reconcile(agent) || context.signal?.aborted || !agentAllowed(agent)) {
         assembly.contexts = assembly.contexts.filter(entry => entry.name !== CONTEXT_NAME)
         return assembly
       }
       const text = await prepare(agent, context.signal)
-      if (!text || context.signal?.aborted || !reconcile(agent) || textForAgent(agent) !== text) {
+      if (!text || states.get(session) !== turn || context.signal?.aborted || !reconcile(agent) || textForAgent(agent) !== text) {
         assembly.contexts = assembly.contexts.filter(entry => entry.name !== CONTEXT_NAME)
         return assembly
       }
-      const existing = assembly.contexts.find(entry => entry.name === CONTEXT_NAME)
-      if (existing) {
-        existing.text = text
-        existing.interpolate = false
-      } else {
-        assembly.contexts.push({ name: CONTEXT_NAME, text, interpolate: false })
-      }
+      // alpha.2 refreshContext retains accepted entries after provider removal.
+      // Reuse one revocable entry per turn, including compaction retries.
+      turn.entry ??= { name: CONTEXT_NAME, text, interpolate: false }
+      const index = assembly.contexts.findIndex(entry => entry.name === CONTEXT_NAME)
+      assembly.contexts = assembly.contexts.filter(entry => entry.name !== CONTEXT_NAME)
+      assembly.contexts.splice(index < 0 ? assembly.contexts.length : index, 0, turn.entry)
     } catch (error) {
+      assembly.contexts = assembly.contexts.filter(entry => entry.name !== CONTEXT_NAME)
       warn('memory-together/runtime: failed to add memory context; conversation continues.', error)
     }
     return assembly
@@ -322,15 +329,13 @@ export async function apply(ctx, config = {}) {
   listen('session/event', (session, event) => {
     if (event?.type === 'turn/start') {
       releaseGrant(session)
+      closeTurn(states.get(session))
       states.set(session, { open: true, text: '', promise: null, revision: gate.revision })
       return
     }
     if (event?.type === 'turn/end') {
-      const state = states.get(session)
-      if (state) {
-        state.open = false
-        state.text = ''
-      }
+      closeTurn(states.get(session))
+      releaseGrant(session)
     }
   })
 
@@ -378,15 +383,15 @@ export async function apply(ctx, config = {}) {
         exec?.agent?.session?.header?.cwd,
       )
     const callId = touchesMemory && typeof exec?.callId === 'string' ? exec.callId : null
-    if (callId) activeShellCalls.set(callId, true)
+    const call = callId && { callId, owner: exec.agent?.id }
+    if (call) activeShellCalls.add(call)
     const shell = touchesMemory && typeof exec?.token === 'symbol'
     try {
       if (shell) checkWrite(exec.agent?.session)
       if (shell && !gate.beginNativeWrite(exec.token)) throw busyError()
       return await next()
     } finally {
-      if (callId) activeShellCalls.delete(callId)
-      if (shell) gate.endNativeWrite(exec.token)
+      if (call) activeShellCalls.delete(call)
       if (typeof exec?.token === 'symbol') gate.endNativeWrite(exec.token)
     }
   }, { prepend: true })
@@ -397,9 +402,11 @@ export async function apply(ctx, config = {}) {
       const offJobs = jobs.events.subscribe({ owners: 'all' }, event => {
         const job = event?.job
         const callId = job?.toolCall?.callId
-        if (!job) return
+        // Detach changes visibility only. Keep the original writer until settlement.
+        if (disposed || !job || event.type === 'detached') return
         if (event.type === 'registered') {
-          if (trackedShellJobs.has(job.id) || typeof callId !== 'string' || !activeShellCalls.has(callId)) return
+          if (trackedShellJobs.has(job.id) || ![...activeShellCalls].some(call =>
+            call.callId === callId && call.owner === job.owner)) return
           if (!gate.beginNativeWrite(job.id)) {
             try { jobs.kill(job.id, job.owner, BUSY_MESSAGE) } catch { /* the tool preflight normally blocks this */ }
             return
@@ -423,10 +430,7 @@ export async function apply(ctx, config = {}) {
         ? payload
         : typeof payload?.enabled === 'boolean' ? payload.enabled : isMemoryEnabled() !== false
       generation += 1
-      for (const state of states.values()) {
-        state.open = false
-        state.text = ''
-      }
+      for (const state of states.values()) closeTurn(state)
       if (!enabled) releaseAllGrants()
     } catch (error) {
       warn('memory-together/runtime: failed to apply a memory switch change.', error)
@@ -435,13 +439,6 @@ export async function apply(ctx, config = {}) {
 
   try { memoryEvents.on('change', onMemoryChange) } catch (error) {
     warn('memory-together/runtime: failed to subscribe to memory switch changes.', error)
-  }
-
-  try {
-    store.ensure()
-    await resolveMemoryTarget()
-  } catch (error) {
-    warn('memory-together/runtime: failed to initialize native memory tracking.', error)
   }
 
   let cleaned = false
@@ -461,10 +458,18 @@ export async function apply(ctx, config = {}) {
     } catch (error) {
       warn('memory-together/runtime: failed to unsubscribe from memory switch changes.', error)
     }
+    for (const state of states.values()) closeTurn(state)
     states.clear()
+    activeShellCalls.clear()
     for (const job of trackedShellJobs) gate.endNativeWrite(job)
     trackedShellJobs.clear()
     releaseAllGrants()
   }
   ctx.effect(() => cleanup)
+  try {
+    store.ensure()
+    await resolveMemoryTarget()
+  } catch (error) {
+    warn('memory-together/runtime: failed to initialize native memory tracking.', error)
+  }
 }

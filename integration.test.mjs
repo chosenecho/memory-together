@@ -1024,7 +1024,8 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   assert.equal(pkg.files.includes('integration.test.mjs'), false)
   assert.equal(pkg.files.includes('memory-tools.mjs'), false)
   assert.equal(pkg.files.includes('docs/product-design.md'), false, 'superseded product design must not enter the published package')
-  assert.equal(pkg.engines.dsh, '>=0.3.0-rc.1 <=0.3.0-rc.5')
+  assert.equal(pkg.engines.dsh, '0.4.0-alpha.2')
+  assert.equal(pkg.peerDependencies['@deepseek-ai/dsh-atomic-write'], '0.4.0-alpha.2')
   assert.deepEqual(pkg.peerDependencies, { '@deepseek-ai/dsh-atomic-write': pkg.engines.dsh })
 
   const clientSource = readFileSync(new URL('client.js', rootUrl), 'utf8')
