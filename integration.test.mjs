@@ -982,7 +982,7 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   const rootUrl = new URL('./', import.meta.url)
   const pkg = JSON.parse(readFileSync(new URL('package.json', rootUrl), 'utf8'))
   assert.equal(pkg.name, 'dsh-memory-together')
-  assert.equal(pkg.version, '0.3.1')
+  assert.equal(pkg.version, '0.3.2')
   assert.equal(pkg.type, 'module')
   assert.deepEqual(pkg.exports, {
     './locale/en.json': './locale/en.json',
@@ -1024,7 +1024,8 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   assert.equal(pkg.files.includes('integration.test.mjs'), false)
   assert.equal(pkg.files.includes('memory-tools.mjs'), false)
   assert.equal(pkg.files.includes('docs/product-design.md'), false, 'superseded product design must not enter the published package')
-  assert.deepEqual(pkg.peerDependencies, { '@deepseek-ai/dsh-atomic-write': '^0.3.0-rc.4' })
+  assert.equal(pkg.engines.dsh, '>=0.3.0-rc.1 <=0.3.0-rc.5')
+  assert.deepEqual(pkg.peerDependencies, { '@deepseek-ai/dsh-atomic-write': pkg.engines.dsh })
 
   const clientSource = readFileSync(new URL('client.js', rootUrl), 'utf8')
   let definition = null

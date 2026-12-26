@@ -30,7 +30,7 @@ Memory Together 是 DeepSeek Harness 的长期记忆插件。它让模型在正�
 
 4. 完整重启 Harness，让 Host 运行时与设置页加载新插件。
 
-运行环境：DeepSeek Harness Web `>=0.3.0-rc.4`、Node.js 24+（以 [package.json](package.json) 的 `engines` 为准）。
+运行环境：DeepSeek Harness Web `0.3.0-rc.1` 至 `0.3.0-rc.5`、Node.js 24+（以 [package.json](package.json) 的 `engines` 为准）。
 
 ### 首次启动与验收提示
 
@@ -154,7 +154,7 @@ Memory Together 是 DeepSeek Harness 的长期记忆插件。它让模型在正�
 - **没有同步与加密**：数据以明文 Markdown 保存在本机 `$DSH_HOME/memory-together/`，不跨设备同步、不加密。请自行保护本机账户与磁盘；不要把密码、令牌等凭据交给助手。提示词要求模型不记录此类凭据，但插件不保证能拦截所有敏感信息。
 - **单一记忆空间**：没有档案、档案切换或会话绑定；没有向量检索、外部模型整理或嵌入。
 - **依赖模型判断**：是否写入、改写、合并、删除，以及能否保持静默和不汇报记忆操作，取决于真实模型的行为。单元测试和剧本回放只能验证原生工具调用、索引、快照与权限契约，不能证明模型会自主做到。在完成真实模型观察并记录证据之前，这些行为按未验证处理，不要宣称已验证；验证要求见[测试与验收](docs/testing.md)。
-- **环境**：目标环境为 DeepSeek Harness Web `>=0.3.0-rc.4` 与 Node.js 24+；其他 Harness 版本、Desktop 端和其他设备未由本说明保证。
+- **环境**：目标环境为 DeepSeek Harness Web `0.3.0-rc.1` 至 `0.3.0-rc.5` 与 Node.js 24+；其他 Harness 版本、Desktop 端和其他设备未由本说明保证。
 
 ## 开发与测试
 
