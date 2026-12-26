@@ -26,11 +26,13 @@ AI 可能换一种说法记录偏好，也可能没有写入。搜索无结果�
 
 ## 安装与升级
 
+[复制安装源地址](https://chosenecho.github.io/try-together-index/) · [让 AI 用命令行安装](https://github.com/ChosenEcho/try-together/blob/main/document/install-ai.md)
+
 [0.4.0 版](https://github.com/ChosenEcho/memory-together/blob/main/CHANGELOG.md)适用于 **DeepSeek Harness Web `0.3.0-rc.1` 至 `0.3.0-rc.5`**，需要 Node.js 24 或更高版本。本指南以 Web 配置为例。
 
 1. **升级前备份。** 确认当前 profile 和 `$DSH_HOME`（默认 `~/.dsh`）。等写入结束，退出 Harness，把 profile 和整个 `$DSH_HOME/memory-together/` 复制到受保护的位置。升级无需清空记忆。
 2. **从 Explore 切换时先停用旧插件** `dsh-explore-together`，不要同时启用两者。一起记忆不会读取、迁移或删除 Explore 数据。需要沿用的偏好可在新对话里重新告诉 AI。
-3. 在「插件 → 发现 → 添加索引源」中添加系列索引 `https://chosenecho.github.io/dsh-plugin-index/index.json`，刷新后搜索「一起记忆」。核对包名 `dsh-memory-together`，首次安装后启用，已有同名包且显示「更新」时选择更新。
+3. 先在「插件 → 实验性插件」开启「自定义插件索引」，再在「发现 → 添加索引源」中添加系列索引 `https://chosenecho.github.io/try-together-index/index.json`，刷新后搜索「一起记忆」。核对包名 `dsh-memory-together`，首次安装后启用，已有同名包且显示「更新」时选择更新。
 4. 完整重启 Harness，核对插件版本和「设置 → 一起记忆」中的开关、主题、关联笔记及历史快照。若旧记忆意外变空，先停止写入，保留现场和备份，核对 profile 与 `$DSH_HOME`。
 
 也可单独用 GitHub 标签安装。以下以 `web` profile 为例。已装同名包时，备份后先按[卸载与回退](#卸载与回退)移除旧包，保留数据目录。装好后同样重启并核对。
