@@ -212,7 +212,7 @@ export function apply(ctx, options = {}) {
         if (action === 'space') {
           const state = memorySwitch()
           try {
-            const summary = await memory.summary({ includeOccupancy: true })
+            const summary = await memory.summary({ includeOccupancy: true, presentation: body.presentation === true })
             return sendJson(res, 200, { ...state, memory: summary })
           } catch (error) {
             if (!['invalid_root_file', 'index_too_long'].includes(error.code)) throw error
@@ -221,7 +221,7 @@ export function apply(ctx, options = {}) {
         }
         if (action === 'file-read') {
           if (typeof body.path !== 'string') return sendJson(res, 400, { error: 'invalid_path' })
-          const file = await memory.readActive(body.path)
+          const file = await memory.readActive(body.path, body.presentation === true)
           if (!file || file.ok !== true) return sendFailure(res, file)
           return sendJson(res, 200, { file })
         }
@@ -247,8 +247,8 @@ export function apply(ctx, options = {}) {
           const result = await snapshotStore.read(body.id, body.path)
           if (result && result.ok === false) return sendFailure(res, result)
           const content = typeof result === 'string' ? result : result.content
-          const view = parseRootDocument(body.path, content)
-          return sendJson(res, 200, { ok: true, id: body.id, path: body.path, content, ...(view.name ? { view } : {}) })
+          const view = parseRootDocument(body.path, content, body.presentation === true)
+          return sendJson(res, 200, { ok: true, id: body.id, path: body.path, content, ...(view.name || body.presentation === true ? { view } : {}) })
         }
         if (action === 'snapshot-restore') {
           if (typeof body.id !== 'string' || !body.id) return sendJson(res, 400, { error: 'invalid_request' })

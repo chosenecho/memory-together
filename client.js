@@ -4,81 +4,154 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
 
  const SETTINGS_ENDPOINT='/memory-together/settings'
  const SETTINGS_HEADERS={'X-Memory-Together-Settings':'1','Content-Type':'application/json'}
- const HISTORY_NOTE='查看历史不会修改当前记忆'
- const MEMORY_OFF_NOTICE='已关闭长期记忆。已有记忆和快照会保留，正在执行的操作可能继续完成。'
- const CLEAR_DESCRIPTION='将永久删除全部记忆和历史快照；开关不变，九类主题恢复为空白。此操作无法撤销。'
-
- const ERROR_TEXT={
-  invalid_request:'请求没有通过校验，请重试。',
-  invalid_path:'这个记忆路径无法读取。',
-  invalid_query:'搜索关键词不合适，请换一个关键词再试。',
-  invalid_cursor:'搜索结果已经变化，请重新搜索。',
-  protected_path:'这项内容受保护，无法执行该操作。',
-  not_found:'没有找到这项内容，它可能已被移动或删除。',
-  snapshot_not_found:'没有找到这份快照或记忆文件，它可能已被清理。',
-  snapshot_corrupt:'这份快照已损坏，无法读取或恢复。',
-  conflict:'目标位置已有同名内容，操作没有完成。',
-  busy:'有会话正在写入记忆，请稍后重试。',
-  capture_failed:'恢复前保存当前记忆快照失败，操作没有执行，请稍后重试。',
-  restore_failed:'恢复没有完成，请稍后重试。',
-  clear_failed:'清空没有完成，请稍后重试。',
-  forbidden:'没有权限执行这项操作，请刷新页面后重试。',
-  unauthorized:'登录状态已失效，请刷新页面后重试。',
-  too_large:'请求内容过大，操作没有完成。',
-  file_too_long:'这份记忆超过了单文件容量上限，无法完整显示。',
-  index_too_long:'记忆索引超过了容量上限，请先精简内容。',
-  total_too_long:'记忆总容量已超出上限，请先清理部分内容。',
-  internal:'服务暂时出了问题，请稍后重试。',
-  network:'无法连接到 Memory Together 服务，请检查连接后重试。',
-  bad_response:'服务返回了无法识别的内容，请稍后重试。',
-  request_failed:'操作没有完成，请稍后重试。'
- }
-
  const ICONS={
-  book:'M12 6Q7 2 2 5v15q5-3 10 0 5-3 10 0V5q-5-3-10 1v14',
-  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+  home:'M3 10l9-7 9 7v10h-6v-7H9v7H3Z',
+  people:'M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M3 21v-2a7 6 0 0 1 14 0v2M17 4a4 4 0 0 1 0 8m2 3q3 1 3 6',
+  person:'M17 7a5 5 0 1 1-10 0 5 5 0 0 1 10 0M4 21a8 7 0 0 1 16 0',
+  clock:'M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l3 2',
+  book:'M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5q-5-2-10 1v15',
+  heart:'M12 21 4 13C-3 5 7-1 12 6c5-7 15-1 8 7Z',
+  compass:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M16 8l-2 6-6 2 2-6Z',
+  folder:'M2 7V4h7l3 3h10v13H2Z M2 10h20',
+  star:'M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3Z',
+  close:'M6 6l12 12M6 18L18 6',
   right:'M9 5l7 7-7 7',
   left:'M15 5l-7 7 7 7',
-  file:'M6 2h8l4 4v16H6zM14 2v4h4M9 12h6M9 16h6',
-  trash:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
-  restore:'M4 11a8 8 0 1 1 2 6M4 5v6h6',
-  clock:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18m0 4v5l3 2'
+  file:'M5 2h9l5 5v15H5ZM9 12h6m-6 4h4',
+  trash:'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7',
  }
-
- const TOPIC_LABELS={
-  'material.md':'物质生活条件',
-  'relations.md':'社会关系',
-  'identity.md':'身份与社会处境',
-  'history.md':'个人历史',
-  'ability.md':'知识与能力',
-  'interests.md':'兴趣与欲望',
-  'values.md':'价值观与信念',
-  'activities.md':'活动与作品',
-  'possibilities.md':'尚未实现的可能性'
+ const labels={
+  language:['zh','en'],
+  title:["一起记忆","Memory Together"],
+  toggle:["长期记忆","Long-term memory"],
+  on:["让 AI 记住你的偏好和经历，在新对话中继续使用。","Let AI remember your preferences and experiences across conversations."],
+  off:["已有记忆和快照会保留，正在进行的操作可能继续。","Existing memories and snapshots are kept. Operations in progress may continue."],
+  unknown:["暂时无法读取长期记忆状态。","Could not read the memory setting."],
+  saveFailed:["未能保存更改。","Could not save changes."],
+  saving:["正在保存…","Saving…"],
+  current:["当前记忆","Memories"],
+  history:["历史快照","Snapshots"],
+  search:["搜索记忆","Search memories"],
+  reset:["清空搜索","Clear search"],
+  results:["搜索结果","Search results"],
+  one:["找到 1 条结果","1 result"],
+  count:["找到 {count} 条结果","{count} results"],
+  partial:["部分记忆未能搜索","Some memories could not be searched"],
+  none:["没有找到相关记忆","No matching memories"],
+  more:["加载更多","Load more"],
+  empty:["暂无记忆","No memories yet"],
+  missing:["文件缺失","File missing"],
+  unreadable:["暂时无法读取","Unable to read this file"],
+  emptyTopic:["这个主题还没有记忆","No memories in this topic yet"],
+  emptyNote:["这份笔记还没有内容","This note is empty"],
+  related:["关联笔记","Related notes"],
+  help:["如何更正这份记忆？","How do I correct a memory?"],
+  answer:["直接在对话里告诉 AI 哪些内容需要修改或忘记。","Tell AI in a conversation what to change or forget."],
+  body:["记忆正文，只读","Memory content, read only"],
+  back:["返回{source}","Back to {source}"],
+  loading:["正在读取…","Loading…"],
+  retry:["重试","Retry"],
+  today:["今天","Today"],
+  yesterday:["昨天","Yesterday"],
+  earliest:["最早保留的快照","Earliest retained snapshot"],
+  unchanged:["没有变化","No changes"],
+  changes:["{names}等 {count} 项","{count} changes including {names}"],
+  noHistory:["暂无历史快照","No snapshots yet"],
+  snapshot:["快照","Snapshot"],
+  openSnapshot:["查看快照 {time}，{changes}","View snapshot at {time}, {changes}"],
+  detail:["快照详情","Snapshot details"],
+  emptySnapshot:["这份快照中没有相关内容","No content for this memory in this snapshot"],
+  restoreFile:["恢复这份记忆","Restore this memory"],
+  restoreAll:["恢复全部记忆","Restore all memories"],
+  fileTitle:["恢复这份记忆？","Restore this memory?"],
+  allTitle:["恢复全部记忆？","Restore all memories?"],
+  allFiles:["全部主题和笔记","All topics and notes"],
+  fileImpact:["用快照替换这份记忆，其他记忆不变。","Replace this memory with the snapshot. Other memories will stay the same."],
+  emptyImpact:["这份快照中的主题为空。恢复后将清除这个主题的当前正文，其他文件不变。","This topic is empty in the snapshot. Restoring it will clear its current content. Other files will stay the same."],
+  allImpact:["所有记忆将回到这个时间点。之后新增的记忆会从当前库移除。","All memories will return to this point in time. Memories added later will be removed from your current library."],
+  fileConfirm:["恢复","Restore"],
+  allConfirm:["全部恢复","Restore all"],
+  restored:["已恢复『{name}』","Restored “{name}”"],
+  allDone:["已恢复全部记忆","All memories restored"],
+  clear:["清空全部记忆","Clear all memories"],
+  clearTitle:["清空全部记忆？","Clear all memories?"],
+  clearImpact:["将永久删除全部记忆和历史快照，长期记忆开关保持不变。","All memories and snapshots will be permanently deleted. Your long-term memory setting will stay the same."],
+  ack:["我了解此操作无法撤销","I understand this cannot be undone"],
+  delete:["永久清空","Delete permanently"],
+  cleared:["已清空全部记忆","All memories cleared"],
+  cancel:["取消","Cancel"],
+  close:["关闭","Close"],
+  copy:["复制代码","Copy code"],
+  copied:["已复制","Copied"],
+  footnotes:["脚注","Footnotes"],
+  image:["（图片）","(Image)"],
+  material:["生活条件","Living conditions"],
+  relations:["社会关系","Relationships"],
+  identity:["身份与处境","Identity and social context"],
+  historyTopic:["个人经历","Personal history"],
+  ability:["知识与能力","Knowledge and skills"],
+  interests:["兴趣与愿望","Interests and aspirations"],
+  values:["价值观与信念","Values and beliefs"],
+  activities:["活动与作品","Activities and work"],
+  possibilities:["未来的可能性","Future possibilities"],
+  busy:["有会话正在写入记忆，请稍后重试。","A conversation is writing to memory. Try again later."],
+  capture_failed:["未能保存当前快照，记忆未更改。","Could not save a snapshot of the current library. Your memories have not changed."],
+  restore_failed:["恢复没有完成，请稍后重试。","Could not restore memories. Try again later."],
+  clear_failed:["清空没有完成，请稍后重试。","Could not clear memories. Try again later."],
+  invalid_query:["请换一个关键词再试。","Try another search term."],
+  invalid_cursor:["搜索结果已变化，请重试。","Search results have changed. Try again."],
+  snapshot_not_found:["找不到这份快照或文件。","Snapshot or file not found."],
+  snapshot_corrupt:["部分快照数据已损坏，无法读取或恢复。","Damaged snapshot data cannot be read or restored."],
+  not_found:["找不到这份记忆。","Memory not found."],
+  network:["无法连接服务，请检查连接后重试。","Check your connection and try again."],
+  forbidden:["没有权限，请刷新页面后重试。","Access denied. Refresh the page and try again."],
+  unauthorized:["登录已失效，请重新登录。","Your session expired. Sign in again."],
+  conflict:["目标位置已有同名内容。","An item with this name already exists."],
+  invalid_path:["无法读取该文件。","Cannot read this file."],
+  protected_path:["该文件受保护。","This file is protected."],
+  too_large:["请求内容过大。","The request is too large."],
+  file_too_long:["文件过大，无法完整显示。","This file is too large to display."],
+  total_too_long:["记忆总容量已超出上限。","Memory storage is full."],
+  index_too_long:["记忆索引过长。","The memory index is too long."],
+  request_failed:["操作没有完成，请稍后重试。","The operation failed. Try again later."],
  }
-
- const MARKDOWN_LABELS={
-  code:{copyLabel:'复制代码',copiedLabel:'已复制'},
-  footnotes:'脚注'
+ const dictionaries=Object.fromEntries(['zh','en'].map((lang,i)=>[lang,
+  Object.fromEntries(Object.entries(labels).map(([key,pair])=>[key,pair[i]]))]))
+ const NS='memory-together'
+ const topics={material:'home',relations:'people',identity:'person',history:'clock',ability:'book',interests:'heart',values:'compass',activities:'folder',possibilities:'star'}
+ function topic(path) {
+  const key=path.slice(0,-3)
+  return path.endsWith('.md')&&Object.hasOwn(topics,key)?key:null
  }
-
- const MEMORY_TABS=[
-  {value:'current',label:'当前记忆',id:'mt-tab-current',panelId:'mt-panel-current'},
-  {value:'history',label:'历史快照',id:'mt-tab-history',panelId:'mt-panel-history'}
- ]
-
+ function titleFor(file,t) {
+  const key=topic(file.path)
+  if(key&&!file.customTitle) return t(key==='history'?'historyTopic':key)
+  return file.name||basename(file.path)
+ }
+ function errorText(error,t) {
+  return t(Object.hasOwn(labels,error?.code)?error.code:'request_failed')
+ }
+ function summarizeSnapshotChanges(current,previous,t,locale) {
+  if(!previous) return t('earliest')
+  const changed=snapshotChangePaths(current,previous)
+  if(!changed.length) return t('unchanged')
+  const names=new Intl.ListFormat(locale,{type:'unit'}).format(changed.slice(0,2).map(path=>titleFor({path},t)))
+  return changed.length<=2?names:t('changes',{names,count:changed.length.toLocaleString(locale)})
+ }
+ function formatLocalDate(ms,t,locale) {
+  const yesterday=new Date()
+  yesterday.setDate(yesterday.getDate()-1)
+  const key=formatLocalDateKey(ms)
+  if(key===formatLocalDateKey(Date.now())) return t('today')
+  if(key===formatLocalDateKey(yesterday)) return t('yesterday')
+  return new Date(ms).toLocaleDateString(locale,{dateStyle:'long'})
+ }
  function failure(code) {
   const normalized=typeof code==='string'&&code?code:'request_failed'
   const error=Error(normalized)
   error.code=normalized
   return error
- }
-
- function errorText(error) {
-  const code=error&&typeof error.code==='string'?error.code:''
-  if(code&&ERROR_TEXT[code]) return ERROR_TEXT[code]
-  if(code&&/^[a-z][a-z0-9_]{1,39}$/.test(code)) return '操作没有完成，请稍后重试。（错误码：'+code+'）'
-  return '操作没有完成，请稍后重试。'
  }
 
  function statusErrorCode(status) {
@@ -116,7 +189,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
  }
 
  async function readFile(path) {
-  const result=await api('file-read',{path:path})
+  const result=await api('file-read',{path:path,presentation:true})
   const file=result&&result.file
   if(!file||typeof file!=='object') throw failure('not_found')
   if(file.ok===false) throw failure(typeof file.error==='string'?file.error:'request_failed')
@@ -131,7 +204,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
  }
 
  async function readSnapshotFile(id,path) {
-  const result=await api('snapshot-read',{id:id,path:path})
+  const result=await api('snapshot-read',{id:id,path:path,presentation:true})
   if(!result||typeof result!=='object'||typeof result.content!=='string') throw failure('bad_response')
   return {
    id:typeof result.id==='string'?result.id:id,
@@ -147,12 +220,6 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   return api('snapshot-restore',fields)
  }
 
- function fmtSize(size) {
-  if(typeof size!=='number'||!isFinite(size)) return ''
-  if(size<1024) return size+' B'
-  return (size/1024).toFixed(1)+' KB'
- }
-
  function pad2(value) {
   return value<10?'0'+value:''+value
  }
@@ -162,35 +229,10 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   return date.getFullYear()+'-'+pad2(date.getMonth()+1)+'-'+pad2(date.getDate())
  }
 
- function formatLocalDate(ms) {
-  const date=new Date(ms)
-  return date.getFullYear()+'年'+(date.getMonth()+1)+'月'+date.getDate()+'日'
- }
-
- function formatClock(ms) {
-  const date=new Date(ms)
-  return pad2(date.getHours())+':'+pad2(date.getMinutes())+':'+pad2(date.getSeconds())
- }
-
- function formatLocalDateTime(ms) {
-  return formatLocalDate(ms)+' '+formatClock(ms)
- }
-
  function basename(path) {
   const value=typeof path==='string'?path:''
   const parts=value.split('/')
   return parts[parts.length-1]||value
- }
-
- function topicDisplayName(path,name) {
-  if(typeof name==='string'&&name.trim()) return name.trim()
-  if(typeof path==='string'&&TOPIC_LABELS[path]) return TOPIC_LABELS[path]
-  return basename(path)||''
- }
-
- function snapshotPathLabel(path) {
-  if(typeof path==='string'&&TOPIC_LABELS[path]) return TOPIC_LABELS[path]
-  return basename(path)||path||''
  }
 
  function snapshotChangePaths(current,previous) {
@@ -220,15 +262,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   return changed
  }
 
- function summarizeSnapshotChanges(current,previous) {
-  const changed=snapshotChangePaths(current,previous)
-  if(!changed.length) return '无变化'
-  const names=changed.map(snapshotPathLabel)
-  if(names.length>3) return names.slice(0,2).join('、')+'等 '+names.length+' 项'
-  return names.join('、')
- }
-
- function groupSnapshots(items) {
+ function groupSnapshots(items,t,locale) {
   const valid=[]
   const source=Array.isArray(items)?items:[]
   for(let index=0;index<source.length;index+=1) {
@@ -242,7 +276,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   })
   const summaries={}
   for(let index=0;index<valid.length;index+=1) {
-   summaries[valid[index].id]=summarizeSnapshotChanges(valid[index],index>0?valid[index-1]:null)
+   summaries[valid[index].id]=summarizeSnapshotChanges(valid[index],index>0?valid[index-1]:null,t,locale)
   }
   const groups=[]
   for(let index=valid.length-1;index>=0;index-=1) {
@@ -251,7 +285,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
    const last=groups.length?groups[groups.length-1]:null
    const row={item:item,summary:summaries[item.id]}
    if(last&&last.key===key) last.items.push(row)
-   else groups.push({key:key,label:formatLocalDate(item.createdAt),items:[row]})
+   else groups.push({key:key,label:formatLocalDate(item.createdAt,t,locale),items:[row]})
   }
   return groups
  }
@@ -310,15 +344,15 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   return links
  }
 
- function replaceImageSyntax(segment) {
+ function replaceImageSyntax(segment,t) {
   return segment
-   .replace(/!\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g,(whole,alt)=>alt||'（图片）')
-   .replace(/!\[([^\]\n]*)\]\[([^\]\n]*)\]/g,(whole,alt)=>alt||'（图片）')
-   .replace(/!\[([^\]\n]*)\]/g,(whole,alt)=>alt||'（图片）')
+   .replace(/!\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)/g,(whole,alt)=>alt||t('image'))
+   .replace(/!\[([^\]\n]*)\]\[([^\]\n]*)\]/g,(whole,alt)=>alt||t('image'))
+   .replace(/!\[([^\]\n]*)\]/g,(whole,alt)=>alt||t('image'))
    .replace(/!\[/g,'!\\[')
  }
 
- function neutralizeMarkdownImages(text) {
+ function neutralizeMarkdownImages(text,t) {
   const source=typeof text==='string'?text:''
   const lines=source.split('\n')
   const out=[]
@@ -357,7 +391,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
     }
     let next=cursor
     while(next<line.length&&line.charAt(next)!=='`') next+=1
-    result+=replaceImageSyntax(line.slice(cursor,next))
+    result+=replaceImageSyntax(line.slice(cursor,next),t)
     cursor=next
    }
    out.push(result)
@@ -365,12 +399,12 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   return out.join('\n')
  }
 
- function prepareDocument(raw,meta,fallbackName,path) {
+ function prepareDocument(raw,meta,fallbackName,path,t) {
   const fields=meta?.view||meta||{}
   return {
    title:fields.name||fallbackName||path,
    description:fields.description||'',
-   body:neutralizeMarkdownImages(meta?.view?.body??raw)
+   body:neutralizeMarkdownImages(meta?.view?.body??raw,t)
   }
  }
 
@@ -428,970 +462,537 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   return null
  }
 
- const css=`
-.mt-root{box-sizing:border-box;height:100%;min-height:0;overflow:auto;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:14px/1.65 'Segoe UI','Microsoft YaHei UI',sans-serif}
-.mt-root *{box-sizing:border-box}
-.mt-root [hidden]{display:none!important}
-.mt-root h1,.mt-root h2,.mt-root h3,.mt-root p,.mt-root ul,.mt-root pre,.mt-root dl,.mt-root dd{margin:0}
-.mt-root button:focus-visible,.mt-root input:focus-visible,.mt-root [tabindex]:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
-.mt-modal-body :where(button):focus-visible,.mt-modal-actions :where(button):focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
-.mt-shell{width:100%;max-width:960px;margin:0 auto;padding:26px 24px 72px}
-.mt-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}
-.mt-brand{display:flex;align-items:center;gap:12px;min-width:0}
-.mt-mark{display:grid;place-items:center;flex:none;width:42px;height:42px;border-radius:12px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-button-primary-fill)}
-.mt-title{font-size:24px;line-height:1.3;font-weight:600;letter-spacing:.2px}
-.mt-sub{margin-top:2px!important;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.5}
-.mt-panel{padding:16px 18px;border:1px solid var(--dsw-alias-border-l1);border-radius:13px;background:var(--dsw-alias-bg-layer-1)}
-.mt-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
-.mt-control-copy{flex:1 1 280px;min-width:0}
-.mt-control-desc{margin-top:3px!important;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.75;overflow-wrap:anywhere}
-.mt-switch-control{display:flex;align-items:center;gap:10px;flex:none}
-.mt-switch-state{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5;white-space:nowrap}
-.mt-alert,.mt-notice{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:0 0 14px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);font-size:13px;line-height:1.7;overflow-wrap:anywhere}
-.mt-alert{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}
-.mt-notice{color:var(--dsw-alias-label-primary)}
-.mt-alert-text{flex:1 1 220px;min-width:0}
-.mt-inline-note{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.7;overflow-wrap:anywhere}
-.mt-loading{display:flex;align-items:center;justify-content:center;gap:10px;min-height:160px;padding:24px 12px;color:var(--dsw-alias-label-secondary);font-size:13px;text-align:center}
-.mt-inline-loading{display:flex;align-items:center;gap:9px;padding:22px 4px;color:var(--dsw-alias-label-secondary);font-size:13px}
-.mt-inline-loading.mt-busy{padding:8px 2px;margin:0 0 10px}
-.mt-spinner{display:inline-block;flex:none;width:16px;height:16px;border:2px solid var(--dsw-alias-border-l2);border-top-color:var(--dsw-alias-label-secondary);border-radius:50%;animation:mt-spin .9s linear infinite}
-@keyframes mt-spin{to{transform:rotate(360deg)}}
-.mt-tabs{margin:18px 0 16px;max-width:360px}
-.mt-section{margin-top:4px}
-.mt-section-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:11px}
-.mt-section-title{font-size:16px;line-height:1.5;font-weight:600}
-.mt-section-note{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
-.mt-results-note{margin-bottom:10px!important}
-.mt-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:170px;padding:24px 18px;text-align:center;border:1px dashed var(--dsw-alias-border-l2);border-radius:13px;background:var(--dsw-alias-bg-layer-1)}
-.mt-empty-icon{display:grid;place-items:center;width:42px;height:42px;margin-bottom:6px;border-radius:12px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
-.mt-empty-title{font-weight:600;font-size:14px}
-.mt-empty-copy{max-width:430px;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.75}
-.mt-search{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px}
-.mt-root .mt-search-input{flex:1 1 240px;min-width:0;height:36px;border-radius:9px;background:var(--dsw-alias-bg-base)}
-.mt-root .mt-topic-row,.mt-root button.mt-result-row,.mt-root button.mt-snapshot-row,.mt-root button.mt-snapshot-file-row{display:flex;align-items:flex-start;justify-content:flex-start;gap:12px;width:100%;height:auto;min-height:0;padding:13px 15px;border:0;border-bottom:1px solid var(--dsw-alias-border-l1);border-radius:0;background:transparent;color:var(--dsw-alias-label-primary);text-align:left;white-space:normal;line-height:1.6}
-.mt-root button.mt-topic-row:last-child,.mt-root button.mt-result-row:last-child,.mt-root button.mt-snapshot-row:last-child,.mt-root button.mt-snapshot-file-row:last-child{border-bottom:0}
-.mt-root button.mt-topic-row:hover:not(:disabled),.mt-root button.mt-result-row:hover:not(:disabled),.mt-root button.mt-snapshot-row:hover:not(:disabled),.mt-root button.mt-snapshot-file-row:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
-.mt-topic-list,.mt-results,.mt-snapshot-list{display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l1);border-radius:13px;background:var(--dsw-alias-bg-layer-1);overflow:hidden}
-.mt-row-icon{display:grid;place-items:center;flex:none;width:30px;height:30px;margin-top:1px;border-radius:9px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
-.mt-topic-copy,.mt-result-copy,.mt-snapshot-copy,.mt-snapshot-file-copy{display:flex;flex-direction:column;gap:2px;flex:1;min-width:0}
-.mt-topic-name,.mt-result-title,.mt-snapshot-file-name{font-size:14px;font-weight:600;line-height:1.65;overflow-wrap:anywhere}
-.mt-topic-desc{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.65;overflow-wrap:anywhere}
-.mt-row-chevron{flex:none;align-self:center;color:var(--dsw-alias-label-secondary)}
-.mt-result-path,.mt-snapshot-file-path{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
-.mt-result-snippet{margin-top:2px!important;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.75;overflow-wrap:anywhere;white-space:pre-wrap}
-.mt-highlight{background:var(--dsw-alias-interactive-bg-hover-accent);color:var(--dsw-alias-label-primary);border-radius:3px;padding:0 2px;font-weight:600}
-.mt-detail-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
-.mt-detail-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.mt-root button.mt-back{margin-left:-6px;padding:0 9px;color:var(--dsw-alias-label-secondary);font-size:13px}
-.mt-root button.mt-back:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
-.mt-tag{display:inline-flex;align-items:center;min-height:24px;padding:2px 8px;border-radius:6px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5;white-space:nowrap}
-.mt-history-banner{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin-bottom:12px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);font-size:13px;line-height:1.7}
-.mt-history-time{font-weight:600;color:var(--dsw-alias-label-primary);overflow-wrap:anywhere}
-.mt-history-warning{color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
-.mt-article{padding:22px 24px;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;background:var(--dsw-alias-bg-layer-1)}
-.mt-article-title{font-size:21px;line-height:1.45;font-weight:600;overflow-wrap:anywhere}
-.mt-article-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;margin-top:7px!important;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
-.mt-article-desc{margin-top:10px!important;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:1.8;overflow-wrap:anywhere}
-.mt-article-body{margin-top:16px}
-.mt-markdown-body{margin:0;padding:16px 18px;max-height:60vh;overflow:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:11px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);line-height:1.9;overflow-wrap:anywhere}
-.mt-prose-empty{padding:22px 18px;border:1px dashed var(--dsw-alias-border-l2);border-radius:11px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.7;text-align:center}
-.mt-links{margin-top:18px}
-.mt-links-title{display:block;margin-bottom:8px;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600;letter-spacing:.3px}
-.mt-link-list{display:flex;flex-wrap:wrap;gap:7px}
-.mt-root button.mt-link{max-width:100%;height:auto;min-height:32px;padding:5px 10px;border-radius:8px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.5;text-align:left;white-space:normal;overflow-wrap:anywhere;justify-content:flex-start}
-.mt-article .mt-inline-note{margin-top:16px}
-.mt-snapshot-group{margin-top:18px}
-.mt-snapshot-date{margin-bottom:8px!important;color:var(--dsw-alias-label-secondary);font-size:13px;font-weight:600;line-height:1.6}
-.mt-snapshot-time{flex:none;min-width:72px;font-size:13px;font-weight:600;line-height:1.7;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
-.mt-snapshot-changes{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.7;overflow-wrap:anywhere}
-.mt-snapshot-file-size{flex:none;align-self:center;color:var(--dsw-alias-label-secondary);font-size:12px;white-space:nowrap}
-.mt-root button.mt-danger-outline{color:var(--dsw-alias-state-error-primary);box-shadow:inset 0 0 0 1px var(--dsw-alias-state-error-primary);background:transparent}
-.mt-root button.mt-danger-outline:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-danger);box-shadow:inset 0 0 0 1px var(--dsw-alias-state-error-primary)}
-.mt-danger-zone{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:24px;padding:16px 18px;border:1px solid var(--dsw-alias-state-error-primary);border-radius:13px;background:var(--dsw-alias-bg-layer-1)}
-.mt-danger-copy{flex:1 1 260px;min-width:0}
-.mt-danger-copy .mt-section-note{margin-top:4px}
-.mt-modal-body{display:flex;flex-direction:column;gap:12px}
-.mt-confirm-facts{display:flex;flex-direction:column;gap:10px}
-.mt-fact{display:grid;grid-template-columns:76px minmax(0,1fr);gap:10px;align-items:start}
-.mt-fact dt{color:var(--dsw-alias-label-secondary);font-size:13px;line-height:1.7}
-.mt-fact dd{color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.7;overflow-wrap:anywhere}
-.mt-fact-name{display:block;font-weight:600}
-.mt-fact-path{display:block;color:var(--dsw-alias-label-secondary);font-size:12px}
-.mt-modal-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
-@media(max-width:720px){
- .mt-shell{padding:18px 14px 56px}
- .mt-title{font-size:21px}
- .mt-tabs{width:100%;max-width:none}
- .mt-panel{padding:14px}
- .mt-article{padding:17px 15px}
- .mt-article-title{font-size:19px}
- .mt-markdown-body{padding:13px;max-height:none}
- .mt-fact{grid-template-columns:1fr;gap:2px}
- .mt-snapshot-time{min-width:64px}
-}
-@media(prefers-reduced-motion:reduce){.mt-spinner{animation-duration:1.8s}.mt-tabs{transition:none}}
-`
-
- function useAlive() {
-  const [box]=useState(()=>({alive:true}))
-  useEffect(()=>{box.alive=true;return()=>{box.alive=false}},[])
-  return box
- }
-
- function useFocusRequest(rootRef) {
-  const [focusRequest,setFocusRequest]=useState(null)
-  const sequence=useRef(0)
-  useEffect(()=>{
-   if(!focusRequest) return undefined
-   let cancelled=false
-   let timer=null
-   let tries=0
-   const attempt=()=>{
-    if(cancelled) return
-    const root=rootRef&&rootRef.current
-    if(root) {
-     const target=findFocusTarget(root,focusRequest.key)
-     if(target) {
-      try { target.focus({preventScroll:true}) } catch (cause) { return }
-      return
-     }
-    }
-    tries+=1
-    if(tries<40) timer=setTimeout(attempt,50)
-   }
-   attempt()
-   return ()=>{cancelled=true;if(timer)clearTimeout(timer)}
-  },[focusRequest])
-  function requestFocus(key) {
-   if(typeof key!=='string'||!key) return
-   sequence.current+=1
-   setFocusRequest({key:key,seq:sequence.current})
-  }
-  return requestFocus
- }
-
- function Loading({label}) {
-  return h('div',{className:'mt-loading',role:'status'},h('span',{className:'mt-spinner','aria-hidden':'true'}),h('span',null,label||'正在加载…'))
- }
-
- function InlineLoading({label}) {
-  return h('div',{className:'mt-inline-loading',role:'status'},h('span',{className:'mt-spinner','aria-hidden':'true'}),h('span',null,label||'正在加载…'))
- }
-
- function Empty({icon,title,copy}) {
-  return h('div',{className:'mt-empty'},h('span',{className:'mt-empty-icon'},h(Icon,{name:icon||'book',size:22})),h('p',{className:'mt-empty-title'},title),copy&&h('p',{className:'mt-empty-copy'},copy))
- }
-
  function Icon({name,size=18}) {
   return h('svg',{width:size,height:size,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':'true','focusable':'false'},h('path',{d:ICONS[name]||ICONS.book}))
  }
 
- function ErrorBanner({error,onRetry,onDismiss}) {
-  return h('div',{className:'mt-alert',role:'alert'},
-   h('span',{className:'mt-alert-text'},errorText(error)),
-   onRetry&&h(Button,{variant:'outline',size:'sm',onClick:onRetry},'重试'),
-   onDismiss&&h(Button,{variant:'ghost',size:'sm',onClick:onDismiss},'知道了')
-  )
+ const css=`
+.mt-root{container-type:inline-size;width:100%;min-width:0;padding:8px 0;color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.55;overflow-wrap:anywhere;--mt-muted:color-mix(in srgb,var(--dsw-alias-label-secondary) 75%,var(--dsw-alias-label-primary))}
+.mt-root *{box-sizing:border-box}
+.mt-root :where(h2,h3,p){margin:0}
+.mt-root :is(button,summary,[tabindex]):focus-visible{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:-2px}
+.mt-root button{white-space:normal;height:auto;max-width:100%;overflow-wrap:anywhere}
+.mt-root svg{flex:none}
+.mt-root .mt-title{font-size:18px;font-weight:500;line-height:28px;margin-bottom:16px}
+.mt-card{border:.5px solid var(--dsw-alias-settings-card-stroke);border-radius:var(--dsw-radius-xl,14px);background:var(--dsw-alias-settings-card-fill)}
+.mt-toggle,.mt-toolbar,.mt-heading,.mt-actions,.mt-alert{display:flex;align-items:center;gap:12px;justify-content:space-between}
+.mt-toggle{padding:13px 16px;margin-bottom:10px}
+.mt-toggle>div:first-child{flex:1;min-width:0}
+.mt-muted,.mt-root small,.mt-root .mt-clear,.mt-root .mt-back,.mt-root summary{color:var(--mt-muted);font-size:13px;font-weight:400}
+.mt-toolbar{position:sticky;top:0;z-index:2;background:var(--dsw-alias-bg-layer-2);padding:6px 0 11px}
+.mt-toolbar .mt-tabs{flex:0 0 53%;min-width:0}
+.mt-toolbar [role=tab]{flex:1;min-width:0;min-height:30px;padding-inline:5px;font-size:13px}
+.mt-search{position:relative;flex:1;min-width:0}
+.mt-search .mt-input{width:100%;min-width:0}
+.mt-search input{min-width:0;padding-right:32px}
+.mt-search .mt-reset{position:absolute;right:3px;top:50%;transform:translateY(-50%);width:28px;height:28px;padding:0}
+.mt-root .mt-row{display:flex;width:100%;min-height:53px;border-radius:10px;align-items:center;gap:14px;padding:13px 16px;text-align:left;line-height:1.5;position:relative;font-size:14px;scroll-margin-block:6px;color:inherit}
+.mt-root .mt-row>svg{color:var(--mt-muted)}
+.mt-entry+.mt-entry>.mt-row:before{content:'';position:absolute;inset:0 16px auto 48px;border-top:.5px solid var(--dsw-alias-border-l2)}
+.mt-copy{flex:1;min-width:0}
+.mt-root strong{font-weight:550}
+.mt-copy>*{display:block}
+.mt-copy small{margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.mt-root .mt-trail{font-size:12px;margin:0 0 2px}
+.mt-root .mt-clear{margin-top:16px;padding:8px}
+.mt-root .mt-clear:is(:hover,:focus-visible):enabled,.mt-alert{color:var(--dsw-alias-state-error-primary)}
+.mt-heading,.mt-actions,.mt-alert{flex-wrap:wrap;gap:8px}
+.mt-alert{font-size:13px;justify-content:flex-start}
+.mt-root .mt-heading{margin:0 0 14px}
+.mt-root .mt-back{margin:0 0 14px;padding:5px 8px}
+.mt-root .mt-group{font-size:13px;font-weight:500;margin:14px 0 8px}
+.mt-root .mt-status{margin:6px 0 12px;font-size:13px;font-weight:400}
+.mt-root .mt-version,.mt-facts{padding:10px 12px;margin:0 0 18px;background:var(--dsw-alias-interactive-bg-hover);border-radius:10px;overflow-wrap:anywhere}
+.mt-root .mt-article{user-select:text;line-height:1.8}
+.mt-article h2{font-size:20px;line-height:1.5}
+.mt-root .mt-description{margin:7px 0 15px;font-size:14px}
+.mt-prose{min-width:0;max-width:100%;overflow:auto;margin-block:12px}
+.mt-root details{margin-top:20px}
+.mt-root summary{cursor:pointer;padding-block:6px}
+.mt-root .mt-action,.mt-actions button{padding:7px 14px;min-height:34px;height:auto;white-space:normal}
+.mt-root .mt-highlight,.mt-root ::highlight(memory-hit){color:inherit;background-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 24%,transparent)}
+.mt-dialog{max-height:calc(100dvh - 40px);overflow:hidden}
+.mt-dialog-body{overflow:auto;min-height:0;overflow-wrap:anywhere}
+.mt-actions{justify-content:flex-end}
+.mt-risk>div:last-child{flex-wrap:wrap}
+.mt-risk>div:last-child button{height:auto;white-space:normal;min-height:36px}
+@container (max-width:470px){
+ .mt-toolbar{flex-direction:column;align-items:stretch;gap:8px}
+ .mt-toolbar .mt-tabs,.mt-search{flex:auto;width:100%}
+ .mt-root .mt-row,.mt-toggle{gap:10px;padding:12px}
+ .mt-row+.mt-row:before{left:40px}
+}
+@media(prefers-reduced-motion:reduce){.mt-root *{transition:none!important;animation:none!important}}
+`
+ // Find the host settings scroller. Nested scroll surfaces can strand the
+ // focused detail above or below the visible part of a small settings window.
+ function scrollHost(root) {
+  for(let el=root.parentElement;el;el=el.parentElement) {
+   if(/auto|scroll/.test(getComputedStyle(el).overflowY)) return el
+  }
+  return document.scrollingElement
  }
 
- function SnapshotBanner({time}) {
-  return h('div',{className:'mt-history-banner',role:'note','aria-label':'历史快照信息 '+formatLocalDateTime(time)},
-   h('span',{className:'mt-history-time'},'快照时间：'+formatLocalDateTime(time)),
-   h('span',{className:'mt-history-warning'},HISTORY_NOTE)
-  )
+ function reveal(root,target,position) {
+  const host=scrollHost(root)
+  if(position!=null) host.scrollTop=position
+  target.focus({preventScroll:true})
+  const rect=target.getBoundingClientRect(), frame=host.getBoundingClientRect()
+  const bar=root.querySelector('.mt-toolbar')
+  const top=bar&&!bar.contains(target)?Math.max(frame.top,bar.getBoundingClientRect().bottom):frame.top
+  if(rect.top<top||rect.height>frame.bottom-top) host.scrollTop+=rect.top-top-4
+  else if(rect.bottom>frame.bottom) host.scrollTop+=rect.bottom-frame.bottom+4
  }
 
- function MemoryFile(props) {
-  const {source,path,fileId,fallbackName,backLabel,backFocusKey,onBack,onOpenLinked,snapshotTime,availablePaths,onRestoreFile,busyAny}=props
-  const isSnapshot=source==='snapshot'
-  const [retry,setRetry]=useState(0)
-  const [state,setState]=useState({status:'loading',file:null,error:null})
+ // Highlight rendered Markdown via ranges so selection and copying remain intact.
+ function markBody(node,query) {
+  if(!node||!query||!window.CSS?.highlights||!window.Highlight) return
+  const hits=new Highlight()
+  const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT)
+  const pattern=new RegExp(query.split(/\s+/).map(term=>term.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|'),'giu')
+  for(let text=walker.nextNode();text;text=walker.nextNode()) {
+   for(const match of text.data.matchAll(pattern)) {
+    const range=new Range()
+    range.setStart(text,match.index)
+    range.setEnd(text,match.index+match[0].length)
+    hits.add(range)
+   }
+  }
+  CSS.highlights.set('memory-hit',hits)
+  return ()=>CSS.highlights.delete('memory-hit')
+ }
+
+ function Page({t}) {
+  const locale=t('language')
+  const root=useRef(null),prose=useRef(null),lock=useRef(false)
+  const scroll=useRef({current:0,history:0}),focus=useRef(null)
+  const enter=useRef(null),composing=useRef(false),request=useRef(0),library=useRef(0),opening=useRef(0)
+  const [space,setSpace]=useState(null),[history,setHistory]=useState(null)
+  const [tab,setTab]=useState('current'),[stack,setStack]=useState([])
+  const [input,setInput]=useState(''),[query,setQuery]=useState('')
+  const [search,setSearch]=useState(null),[retry,setRetry]=useState(0)
+  const [busy,setBusy]=useState(''),[toggleError,setToggleError]=useState(null)
+  const [pending,setPending]=useState(null),[failed,setFailed]=useState(null)
+  const [dialog,setDialog]=useState(null),[ack,setAck]=useState(false)
+  const [problem,setProblem]=useState(null),[toast,setToast]=useState(null)
+  const [versions,setVersions]=useState({})
+  const current=tab==='current',detail=stack.at(-1),snapshot=detail?.snapshot
+  const memory=space?.memory,roots=memory?.roots||[],notes=memory?.notes||[]
+  const files=snapshot?snapshot.files.map(f=>({...f,...versions[f.path]})):[...roots,...notes]
+  const byPath=new Map(files.map(file=>[file.path,file]))
+  const name=file=>titleFor(file,t)
+  const time=ms=>new Date(ms).toLocaleString(locale,{dateStyle:'long',timeStyle:'medium'})
+  const counts=new Map()
+  for(const file of files)counts.set(name(file),(counts.get(name(file))||0)+1)
+  const caption=file=>counts.get(name(file))>1?file.path:''
+  const group=file=>(file.owners||[]).map(path=>byPath.get(path)).filter(Boolean).map(name).join(locale==='zh'?'、':', ')
+  const matches=search?.query===query?search:null
+  const clear=dialog?.kind==='clear',single=dialog?.kind==='file'
+  const empty=roots.length===9&&!memory.partial&&!files.some(file=>file.issue||file.hasContent||file.description)
+   &&!history?.error&&history?.items?.length===0
+
+  function reload() {
+   const id=++library.current
+   api('space',{presentation:true}).then(value=>{if(id===library.current&&lock.current!=='toggle')setSpace(value)})
+    .catch(error=>{if(id===library.current&&lock.current!=='toggle')setSpace({error})})
+   listSnapshots().then(value=>{if(id===library.current)setHistory(value)})
+    .catch(error=>{if(id===library.current)setHistory({items:[],error})})
+  }
   useEffect(()=>{
-   let live=true
-   setState({status:'loading',file:null,error:null})
-   const pending=isSnapshot?readSnapshotFile(fileId,path):readFile(path)
-   pending.then(file=>{if(live)setState({status:'done',file:file,error:null})}).catch(err=>{if(live)setState({status:'error',file:null,error:err})})
-   return()=>{live=false}
-  },[source,path,fileId,retry])
-  const backButton=h(Button,{type:'button',variant:'ghost',size:'sm',className:'mt-back',icon:h(Icon,{name:'left',size:16}),'data-focus-key':backFocusKey,onClick:onBack},backLabel||'返回主题')
-  const navRight=h('div',{className:'mt-detail-actions'},
-   h('span',{className:'mt-tag'},'只读正文'),
-   isSnapshot&&onRestoreFile&&h(Button,{type:'button',variant:'outline',size:'sm',className:'mt-danger-outline',icon:h(Icon,{name:'restore',size:14}),disabled:!!busyAny,onClick:()=>onRestoreFile(path,fallbackName||path)},'恢复此文件')
-  )
-  const nav=h('div',{className:'mt-detail-nav'},backButton,navRight)
-  const banner=isSnapshot&&h(SnapshotBanner,{time:snapshotTime})
-  if(state.status==='loading') return h('div',{className:'mt-detail'},banner,nav,h(InlineLoading,{label:'正在读取记忆…'}))
-  if(state.status==='error') return h('div',{className:'mt-detail'},banner,nav,h(ErrorBanner,{error:state.error,onRetry:()=>setRetry(value=>value+1)}))
-  const file=state.file
-  const raw=typeof file.content==='string'?file.content:''
-  const doc=prepareDocument(raw,file,fallbackName,path)
-  const links=extractLinks(doc.body,path).filter(link=>{
-   if(!isSnapshot||!Array.isArray(availablePaths)) return true
-   return availablePaths.indexOf(link.path)!==-1
+   reload()
+   return ()=>{library.current++;opening.current++;request.current++}
+  },[])
+
+  useEffect(()=>{
+   if(!root.current)return
+   const target=focus.current
+   if(!target)return
+   focus.current=null
+   const node=findFocusTarget(root.current,target.key)||root.current.querySelector('[aria-selected=true]')||root.current.querySelector('.mt-back')
+   if(node)reveal(root.current,node,target.top)
   })
-  return h('div',{className:'mt-detail'},
-   banner,
-   nav,
-   h('article',{className:'mt-article'},
-    h('h2',{className:'mt-article-title'},doc.title),
-    h('p',{className:'mt-article-meta'},h(Icon,{name:'file',size:13}),h('span',null,file.path||path)),
-    doc.description&&h('p',{className:'mt-article-desc'},doc.description),
-    h('div',{className:'mt-article-body'},
-     doc.body.trim()
-      ? h('div',{className:'mt-markdown-body',tabIndex:0,role:'region','aria-label':'记忆正文，只读'},h(MarkdownText,{text:doc.body,labels:MARKDOWN_LABELS,omitHtml:true,textInteractionSource:true}))
-      : h('p',{className:'mt-prose-empty'},'这份记忆还没有正文。')
-    ),
-    links.length>0&&h('div',{className:'mt-links'},
-     h('span',{className:'mt-links-title'},'正文中链接到的文件'),
-     h('div',{className:'mt-link-list'},links.map(link=>h(Button,{key:link.path,type:'button',variant:'outline',size:'sm',className:'mt-link',title:link.path,'data-focus-key':'link:'+path+':'+link.path,icon:h(Icon,{name:'file',size:14}),onClick:()=>onOpenLinked(link.path,link.label)},link.label||link.path)))
-    ),
-    h('p',{className:'mt-inline-note'},'记忆由模型在对话中自动维护；这里只能查看。')
-   )
-  )
- }
+  useEffect(()=>markBody(prose.current,current?query:''),[detail,query,locale,current])
 
- function CurrentMemory(props) {
-  const {space,spaceError,onRetrySpace,rootRef,request,requestFocus,active}=props
-  const [queryInput,setQueryInput]=useState('')
-  const [submitted,setSubmitted]=useState('')
-  const [searchNonce,setSearchNonce]=useState(0)
-  const [search,setSearch]=useState({status:'idle',query:'',results:[],hasMore:false,error:null})
-  const [detailStack,setDetailStack]=useState([])
-  const detailSequence=useRef(0)
-  const scrollPositions=useRef({})
-  const pendingScroll=useRef(null)
-
+  // Only read title metadata for the selected snapshot, never reuse today's
+  // headings. Limit concurrent reads and discard bodies after extracting links.
   useEffect(()=>{
-   const q=submitted.trim()
-   if(!q) {
-    setSearch({status:'idle',query:'',results:[],hasMore:false,error:null})
-    return undefined
+   setVersions({})
+   if(!snapshot)return
+   let live=true,index=0
+   const rows={}
+   async function worker(){
+    while(live&&index<snapshot.files.length) {
+     const {path}=snapshot.files[index++]
+     try {
+      const {view}=await readSnapshotFile(snapshot.id,path)
+      rows[path]={name:view.name,customTitle:view.customTitle,links:extractLinks([view.description,view.body].join('\n'),path)}
+     } catch { rows[path]={issue:'unreadable'} }
+    }
    }
-   let live=true
-   setSearch({status:'loading',query:q,results:[],hasMore:false,error:null})
-   api('search',{query:q}).then(result=>{
-    if(!live) return
-    if(!Array.isArray(result.results)) throw failure('bad_response')
-    setSearch({status:'done',partial:result.partial,query:q,results:result.results,nextCursor:result.nextCursor,hasMore:!!result.nextCursor,error:null})
-   }).catch(err=>{if(live)setSearch({status:'error',query:q,results:[],hasMore:false,error:err})})
-   return()=>{live=false}
-  },[submitted,searchNonce])
+   Promise.all(Array.from({length:4},worker)).then(()=>{
+    if(!live)return
+    for(const path of Object.keys(rows).filter(topic)){
+     const queue=new Set([path,...Object.keys(rows).filter(p=>p.startsWith(path.slice(0,-3)+'/'))])
+     for(const key of queue){
+      const row=rows[key]
+      if(!row)continue
+      if(!topic(key))(row.owners??=[]).push(path)
+      for(const link of row.links||[])queue.add(link.path)
+     }
+    }
+    setVersions(rows)
+   })
+   return ()=>{live=false}
+  },[snapshot])
 
-  useEffect(()=>{
-   if(!active) return
-   const key=pendingScroll.current
-   if(key===null) return
-   pendingScroll.current=null
-   const element=rootRef&&rootRef.current
-   if(!element) return
-   const saved=scrollPositions.current[key]
-   element.scrollTop=typeof saved==='number'?saved:0
-  },[active,detailStack,submitted,search.status])
-
-  useEffect(()=>{
-   if(!request||!request.seq) return
-   if(request.kind==='file') {
-    setQueryInput('')
-    setSubmitted('')
-    setSearch({status:'idle',query:'',results:[],hasMore:false,error:null})
-    detailSequence.current+=1
-    const entry={id:detailSequence.current,path:request.path,label:request.label||request.path,from:'restore',backLabel:'返回主题',backFocusKey:''}
-    setDetailStack([entry])
-    pendingScroll.current='detail:'+entry.id
-    requestFocus('current-back:'+entry.id)
-   } else {
-    setQueryInput('')
-    setSubmitted('')
-    setSearch({status:'idle',query:'',results:[],hasMore:false,error:null})
-    setDetailStack([])
-    pendingScroll.current='list'
-    requestFocus('current-search-input')
+  function update(value) {
+   setInput(value)
+   if(composing.current)return
+   if(value.trim()!==query) {
+    enter.current=null
+    opening.current++
+    setPending(null)
+    request.current++
+    setQuery(value.trim())
+    setSearch(null)
+    setFailed(null)
    }
-  },[request])
-
-  const activeDetail=detailStack.length?detailStack[detailStack.length-1]:null
-  const activeQuery=submitted.trim()
-  const searching=search.status==='loading'
-  const roots=space&&space.memory&&Array.isArray(space.memory.roots)?space.memory.roots:[]
-
-  function currentViewKey() {
-   if(activeDetail) return 'detail:'+activeDetail.id
-   return activeQuery?'search:'+activeQuery:'list'
   }
-
-  function saveScroll() {
-   const element=rootRef&&rootRef.current
-   if(element) scrollPositions.current[currentViewKey()]=element.scrollTop
-  }
-
-  function openFile(path,label,from,focusKey) {
-   if(typeof path!=='string'||!path) return
-   saveScroll()
-   const parent=detailStack.length?detailStack[detailStack.length-1]:null
-   const backLabel=parent?'返回上一级文件':from==='search'?'返回搜索结果':'返回主题'
-   detailSequence.current+=1
-   const entry={id:detailSequence.current,path:path,label:label||path,from:from||'cards',backLabel:backLabel,backFocusKey:focusKey||''}
-   pendingScroll.current='detail:'+entry.id
-   setDetailStack(detailStack.concat([entry]))
-   requestFocus('current-back:'+entry.id)
-  }
-
-  function openLinked(path,label) {
-   if(!activeDetail) return
-   openFile(path,label,'file','link:'+activeDetail.path+':'+path)
-  }
-
-  function backDetail() {
-   if(!detailStack.length) return
-   const last=detailStack[detailStack.length-1]
-   const remaining=detailStack.slice(0,-1)
-   const nextView=remaining.length?'detail:'+remaining[remaining.length-1].id:(activeQuery?'search:'+activeQuery:'list')
-   pendingScroll.current=nextView
-   setDetailStack(remaining)
-   if(last.backFocusKey) requestFocus(last.backFocusKey)
-  }
-
-  async function loadMore() {
-   if(search.pending||!search.nextCursor) return
-   const pending={...search,pending:true,error:null}
-   setSearch(pending)
+  async function lookup(cursor) {
+   const id=++request.current
+   const previous=cursor?matches.results:[]
+   setSearch({query,results:previous,loading:true})
    try {
-    const result=await api('search',{query:search.query,cursor:search.nextCursor})
-    if(!Array.isArray(result.results)) throw failure('bad_response')
-    setSearch(previous=>previous===pending?{...search,partial:search.partial||result.partial,results:search.results.concat(result.results),nextCursor:result.nextCursor,hasMore:!!result.nextCursor}:previous)
+    const result=await api('search',{query,cursor})
+    if(request.current!==id)return
+    if(!Array.isArray(result.results))throw failure('bad_response')
+    setSearch({query,results:[...previous,...result.results],nextCursor:result.nextCursor,partial:result.partial})
    } catch(error) {
-    setSearch(previous=>previous===pending?{...search,error:error}:previous)
+    if(request.current===id)setSearch({query,results:previous,error})
    }
   }
-
-  function clearSearch() {
-   setQueryInput('')
-   setSubmitted('')
-   setSearch({status:'idle',query:'',results:[],hasMore:false,error:null})
-   if(detailStack.length) setDetailStack([])
-   pendingScroll.current='list'
-   requestFocus('current-search-input')
-  }
-
-  function handleQueryChange(value) {
-   setQueryInput(value)
-   if(!value.trim()) {
-    setSubmitted('')
-    setSearch({status:'idle',query:'',results:[],hasMore:false,error:null})
-   }
-  }
-
-  function submitSearch(event) {
-   if(event&&typeof event.preventDefault==='function') event.preventDefault()
-   const q=queryInput.trim()
-   if(!q) { clearSearch(); return }
-   if(search.status==='loading'&&search.query===q) return
-   saveScroll()
-   if(detailStack.length) setDetailStack([])
-   setSubmitted(q)
-   setSearch({status:'loading',query:q,results:[],hasMore:false,error:null})
-   setSearchNonce(value=>value+1)
-   pendingScroll.current='search:'+q
-  }
-
-  const searchForm=h('form',{className:'mt-search',role:'search',onSubmit:submitSearch},
-   h(Input,{
-    className:'mt-search-input',
-    type:'search',
-    value:queryInput,
-    onChange:event=>handleQueryChange(event.target.value),
-    placeholder:'搜索记忆中的关键词',
-    'aria-label':'搜索记忆',
-    maxLength:200,
-    autoComplete:'off',
-    enterKeyHint:'search',
-    icon:h(Icon,{name:'search',size:16}),
-    'data-focus-key':'current-search-input'
-   }),
-   h(Button,{type:'submit',variant:'primary',disabled:searching||!queryInput.trim()},searching?'搜索中…':'搜索'),
-   (queryInput||submitted)&&h(Button,{type:'button',variant:'outline',onClick:clearSearch},'清除搜索')
-  )
-
-  let listBody
-  if(!space) {
-   listBody=spaceError
-    ? h('div',{className:'mt-section'},h('p',{className:'mt-inline-note'},'记忆状态读取失败，请在上方重试。'))
-    : h('div',{className:'mt-section'},h(Loading,{label:'正在读取记忆…'}))
-  } else if(activeQuery) {
-   listBody=h('section',{className:'mt-section','aria-label':'搜索结果'},
-    h('div',{className:'mt-section-head'},h('h2',{className:'mt-section-title'},'搜索结果'),h('span',{className:'mt-section-note'},'关键词：'+activeQuery)),
-    searching&&h(InlineLoading,{label:'正在搜索记忆…'}),
-    search.status==='error'&&h(ErrorBanner,{error:search.error,onRetry:()=>setSearchNonce(value=>value+1)}),
-    search.partial&&h('div',{role:'status'},'部分文件未能搜索',h(Button,{type:'button',onClick:()=>setSearchNonce(value=>value+1)},'重试')),
-    search.status==='done'&&(search.results.length
-     ? h('div',null,
-       h('p',{className:'mt-section-note mt-results-note'},'找到 '+search.results.length+' 条结果'),
-       h('div',{className:'mt-results'},search.results.map((item,index)=>{
-        const path=item&&typeof item.path==='string'?item.path:''
-        const title=item&&item.name?item.name:(path||'')
-        const snippet=item&&(item.snippet||item.description)?(item.snippet||item.description):''
-        const focusKey='current-result:'+path
-        return h(Button,{key:path||('result-'+index),type:'button',variant:'ghost',className:'mt-result-row','aria-label':'打开记忆文件 '+path,'data-focus-key':focusKey,onClick:()=>openFile(path,item&&item.name?item.name:path,'search',focusKey)},
-         h('span',{className:'mt-row-icon'},h(Icon,{name:'file',size:16})),
-         h('span',{className:'mt-result-copy'},
-          h('span',{className:'mt-result-title'},highlightText(title,activeQuery)),
-          h('span',{className:'mt-result-path'},highlightText(path,activeQuery)),
-          snippet&&h('span',{className:'mt-result-snippet'},highlightText(snippet,activeQuery))
-         ),
-         h('span',{className:'mt-row-chevron'},h(Icon,{name:'right',size:15}))
-        )
-       })),
-       search.error&&h(ErrorBanner,{error:search.error,onRetry:loadMore}),
-       search.hasMore&&h(Button,{type:'button',disabled:!!search.pending,onClick:loadMore},search.pending?'加载中…':'加载更多')
-      )
-     : !search.partial&&h(Empty,{icon:'search',title:'没有找到相关记忆',copy:'换一个关键词，或缩短关键词后再试；也可以直接打开某个主题阅读。'}))
-   )
-  } else {
-   listBody=h('section',{className:'mt-section','aria-label':'记忆主题'},
-    h('div',{className:'mt-section-head'},h('h2',{className:'mt-section-title'},'记忆主题'),h('span',{className:'mt-section-note'},roots.length?'共 '+roots.length+' 个主题 · 点击查看正文':'点击查看正文')),
-    roots.length
-     ? h('div',{className:'mt-topic-list'},roots.map((root,index)=>{
-       const item=root&&typeof root==='object'?root:{}
-       const name=topicDisplayName(item.path,item.name)||item.path||''
-       const description=typeof item.description==='string'?item.description.trim():''
-       if(item.issue) return h('div',{className:'mt-topic-row',key:item.path},
-        h('span',{className:'mt-topic-name'},name),
-        h('span',{role:'status'},item.issue==='missing'?'文件缺失':'暂时无法读取'),
-        h(Button,{type:'button',onClick:onRetrySpace},'重试'),
-        h(Button,{type:'button',onClick:props.onHistory},'查看历史快照'))
-       const empty=!description&&!item.hasContent
-       const focusKey='current-topic:'+item.path
-       return h(Button,{key:item.path||('topic-'+index),type:'button',variant:'ghost',className:'mt-topic-row','data-focus-key':focusKey,onClick:()=>openFile(item.path,item.name||name,'cards',focusKey)},
-        h('span',{className:'mt-row-icon'},h(Icon,{name:'book',size:17})),
-        h('span',{className:'mt-topic-copy'},
-         h('span',{className:'mt-topic-name'},name),
-         (empty||description)&&h('span',{className:'mt-topic-desc'},empty?'暂无记忆':description)
-        ),
-        h('span',{className:'mt-row-chevron'},h(Icon,{name:'right',size:16}))
-       )
-     }))
-     : h(Empty,{icon:'book',title:'还没有可显示的主题',copy:'记忆初始化完成后，九类主题会出现在这里。'})
-    )
-  }
-
-  return h('div',{className:'mt-current'},
-   searchForm,
-   h('div',{hidden:detailStack.length>0},listBody),
-   detailStack.map(entry=>h('div',{key:entry.id,hidden:entry.id!==activeDetail.id},
-    h(MemoryFile,{
-     source:'current',
-     path:entry.path,
-     fallbackName:entry.label,
-     backLabel:entry.backLabel,
-     backFocusKey:'current-back:'+entry.id,
-     onBack:backDetail,
-     onOpenLinked:openLinked,
-     availablePaths:null,
-     onRestoreFile:null,
-     busyAny:false
-    })
-   ))
-  )
- }
-
- function HistoryView(props) {
-  const {snapshots,onRetrySnapshots,rootRef,requestFocus,resetNonce,busyAny,onRequestRestoreFile,onRequestRestoreAll,active}=props
-  const [activeSnapshot,setActiveSnapshot]=useState(null)
-  const [fileStack,setFileStack]=useState([])
-  const fileSequence=useRef(0)
-  const scrollPositions=useRef({})
-  const pendingScroll=useRef(null)
+  useEffect(()=>{
+   if(!query)return
+   const timer=setTimeout(()=>lookup(),130)
+   return ()=>{clearTimeout(timer);request.current++}
+  },[query,retry])
 
   useEffect(()=>{
-   if(!resetNonce) return
-   setActiveSnapshot(null)
-   setFileStack([])
-   pendingScroll.current='history-list'
-  },[resetNonce])
-
-  useEffect(()=>{
-   if(!active) return
-   const key=pendingScroll.current
-   if(key===null) return
-   pendingScroll.current=null
-   const element=rootRef&&rootRef.current
-   if(!element) return
-   const saved=scrollPositions.current[key]
-   element.scrollTop=typeof saved==='number'?saved:0
-  },[active,activeSnapshot,fileStack,snapshots.status])
-
-  const activeFile=fileStack.length?fileStack[fileStack.length-1]:null
-  const items=snapshots&&Array.isArray(snapshots.items)?snapshots.items:[]
-  const loading=!!snapshots&&snapshots.status==='loading'
-  const error=snapshots?snapshots.error:null
-  const groups=groupSnapshots(items)
-
-  function historyViewKey() {
-   if(activeFile) return 'file:'+activeFile.id
-   if(activeSnapshot) return 'snapshot:'+activeSnapshot.id
-   return 'history-list'
-  }
-
-  function saveScroll() {
-   const element=rootRef&&rootRef.current
-   if(element) scrollPositions.current[historyViewKey()]=element.scrollTop
-  }
-
-  function openSnapshot(item,focusKey) {
-   if(!item||typeof item.id!=='string') return
-   saveScroll()
-   setActiveSnapshot(item)
-   setFileStack([])
-   pendingScroll.current='snapshot:'+item.id
-   requestFocus('snapshot-back')
-  }
-
-  function backToHistoryList() {
-   if(!activeSnapshot) return
-   const snapshotId=activeSnapshot.id
-   pendingScroll.current='history-list'
-   setFileStack([])
-   setActiveSnapshot(null)
-   requestFocus('snapshot-row:'+snapshotId)
-  }
-
-  function openSnapshotFile(file,focusKey) {
-   if(!activeSnapshot) return
-   const path=typeof file==='string'?file:(file&&file.path)
-   if(typeof path!=='string'||!path) return
-   saveScroll()
-   fileSequence.current+=1
-   const id=fileSequence.current
-   const backLabel=fileStack.length?'返回上一级文件':'返回快照'
-   const entry={id:id,path:path,label:snapshotPathLabel(path),backLabel:backLabel,backFocusKey:focusKey||''}
-   pendingScroll.current='file:'+id
-   setFileStack(fileStack.concat([entry]))
-   requestFocus('snapshot-back:'+id)
-  }
-
-  function openLinkedSnapshot(path,label) {
-   if(!activeSnapshot||!activeFile) return
-   openSnapshotFile({path:path},'link:'+activeFile.path+':'+path)
-  }
-
-  function backFromFile() {
-   if(!fileStack.length||!activeSnapshot) return
-   const last=fileStack[fileStack.length-1]
-   const remaining=fileStack.slice(0,-1)
-   pendingScroll.current=remaining.length?'file:'+remaining[remaining.length-1].id:'snapshot:'+activeSnapshot.id
-   setFileStack(remaining)
-   if(last.backFocusKey) requestFocus(last.backFocusKey)
-  }
-
-  if(activeSnapshot) {
-   const files=Array.isArray(activeSnapshot.files)?activeSnapshot.files.slice().sort((left,right)=>{
-    const leftPath=left&&typeof left.path==='string'?left.path:''
-    const rightPath=right&&typeof right.path==='string'?right.path:''
-    return leftPath<rightPath?-1:leftPath>rightPath?1:0
-   }):[]
-   const availablePaths=files.map(file=>file&&file.path).filter(path=>typeof path==='string')
-   return h('div',{className:'mt-history'},
-    h('div',{hidden:!!activeFile},
-     h('div',{className:'mt-detail-nav'},
-      h(Button,{type:'button',variant:'ghost',size:'sm',className:'mt-back',icon:h(Icon,{name:'left',size:16}),'data-focus-key':'snapshot-back',onClick:backToHistoryList},'返回历史快照'),
-      h(Button,{type:'button',variant:'outline',size:'sm',className:'mt-danger-outline',icon:h(Icon,{name:'restore',size:14}),'data-focus-key':'snapshot-restore-all',disabled:!!busyAny,onClick:()=>onRequestRestoreAll(activeSnapshot)},'恢复全部记忆')
-     ),
-     h(SnapshotBanner,{time:activeSnapshot.createdAt}),
-     h('section',{className:'mt-section','aria-label':'快照中的文件'},
-      h('div',{className:'mt-section-head'},h('h2',{className:'mt-section-title'},'快照中的全部文件'),h('span',{className:'mt-section-note'},'共 '+files.length+' 个文件')),
-      files.length
-       ? h('div',{className:'mt-topic-list'},files.map((file,index)=>{
-         const path=file&&typeof file.path==='string'?file.path:''
-         const name=snapshotPathLabel(path)
-         const size=file&&typeof file.size==='number'?fmtSize(file.size):''
-         const focusKey='snapshot-file:'+activeSnapshot.id+':'+path
-        return h(Button,{key:path||('file-'+index),type:'button',variant:'ghost',className:'mt-snapshot-file-row','aria-label':'打开快照文件 '+path,'data-focus-key':focusKey,onClick:()=>openSnapshotFile(file,focusKey)},
-          h('span',{className:'mt-row-icon'},h(Icon,{name:TOPIC_LABELS[path]?'book':'file',size:16})),
-          h('span',{className:'mt-snapshot-file-copy'},
-           h('span',{className:'mt-snapshot-file-name'},name),
-           h('span',{className:'mt-snapshot-file-path'},path)
-          ),
-          size&&h('span',{className:'mt-snapshot-file-size'},size),
-          h('span',{className:'mt-row-chevron'},h(Icon,{name:'right',size:15}))
-         )
-       }))
-       : h('p',{className:'mt-prose-empty'},'这份快照中没有文件记录。')
-     )
-    ),
-    fileStack.map(entry=>h('div',{key:entry.id,hidden:entry.id!==activeFile.id},
-     h(MemoryFile,{
-      source:'snapshot',
-      fileId:activeSnapshot.id,
-      path:entry.path,
-      fallbackName:entry.label,
-      backLabel:entry.backLabel,
-      backFocusKey:'snapshot-back:'+entry.id,
-      onBack:backFromFile,
-      onOpenLinked:openLinkedSnapshot,
-      availablePaths:availablePaths,
-      snapshotTime:activeSnapshot.createdAt,
-      onRestoreFile:(path,title)=>onRequestRestoreFile(activeSnapshot,path,title),
-      busyAny:busyAny
-     })
-    ))
-   )
-  }
-
-  return h('div',{className:'mt-history'},
-   h('section',{className:'mt-section','aria-label':'历史快照'},
-    h('div',{className:'mt-section-head'},h('h2',{className:'mt-section-title'},'历史快照'),h('span',{className:'mt-section-note'},HISTORY_NOTE)),
-    error&&h(ErrorBanner,{error:error,onRetry:onRetrySnapshots}),
-    loading&&!items.length&&h(InlineLoading,{label:'正在读取历史快照…'}),
-    !loading&&!error&&!items.length&&h(Empty,{icon:'clock',title:'暂无历史快照',copy:'开启长期记忆后，记忆发生变化时会自动保存快照。'}),
-    items.length>0&&groups.map(group=>h('section',{key:group.key,className:'mt-snapshot-group'},
-     h('h3',{className:'mt-snapshot-date'},group.label),
-     h('div',{className:'mt-snapshot-list'},group.items.map(row=>{
-      const snapshot=row.item
-      const focusKey='snapshot-row:'+snapshot.id
-      return h(Button,{key:snapshot.id,type:'button',variant:'ghost',className:'mt-snapshot-row','aria-label':'查看快照 '+formatLocalDateTime(snapshot.createdAt)+' '+row.summary,title:formatLocalDateTime(snapshot.createdAt)+' · '+row.summary,'data-focus-key':focusKey,onClick:()=>openSnapshot(snapshot,focusKey)},
-       h('span',{className:'mt-row-icon'},h(Icon,{name:'clock',size:16})),
-       h('span',{className:'mt-snapshot-copy'},
-        h('span',{className:'mt-snapshot-time'},formatClock(snapshot.createdAt)),
-        h('span',{className:'mt-snapshot-changes'},row.summary)
-       ),
-       h('span',{className:'mt-row-chevron'},h(Icon,{name:'right',size:15}))
-      )
-     }))
-    ))
-   )
-  )
- }
-
- function Page() {
-  const alive=useAlive()
-  const lock=useRef('')
-  const rootRef=useRef(null)
-  const requestFocus=useFocusRequest(rootRef)
-  const toastSequence=useRef(0)
-  const requestSequence=useRef(0)
-  const [space,setSpace]=useState(null)
-  const [spaceError,setSpaceError]=useState(null)
-  const [spaceNonce,setSpaceNonce]=useState(0)
-  const [snapshots,setSnapshots]=useState({status:'loading',items:[],error:null})
-  const [snapshotsNonce,setSnapshotsNonce]=useState(0)
-  const [tab,setTab]=useState('current')
-  const [busy,setBusy]=useState('')
-  const [pendingEnabled,setPendingEnabled]=useState(null)
-  const [toggleError,setToggleError]=useState(null)
-  const [restoreTarget,setRestoreTarget]=useState(null)
-  const [restoreError,setRestoreError]=useState(null)
-  const [clearOpen,setClearOpen]=useState(false)
-  const [clearAcknowledged,setClearAcknowledged]=useState(false)
-  const [clearError,setClearError]=useState(null)
-  const [toast,setToast]=useState(null)
-  const [currentRequest,setCurrentRequest]=useState({seq:0,kind:'list'})
-  const [historyResetNonce,setHistoryResetNonce]=useState(0)
-
-  useEffect(()=>{
-   let live=true
-   setSpace(null)
-   setSpaceError(null)
-   api('space').then(snapshot=>{if(live){setSpace(snapshot);setSpaceError(null)}}).catch(err=>{if(live)setSpaceError(err)})
-   return()=>{live=false}
-  },[spaceNonce])
-
-  useEffect(()=>{
-   let live=true
-   setSnapshots(previous=>({status:'loading',items:previous&&previous.items?previous.items:[],error:null}))
-   listSnapshots().then(result=>{if(live)setSnapshots({...result,status:'done'})}).catch(err=>{if(live)setSnapshots(previous=>({status:'error',items:previous&&previous.items?previous.items:[],error:err}))})
-   return()=>{live=false}
-  },[snapshotsNonce])
-
-  async function refreshSpace() {
-   try {
-    const snapshot=await api('space')
-    if(alive.alive){setSpace(snapshot);setSpaceError(null)}
-    return snapshot
-   } catch (err) {
-    if(alive.alive) setSpaceError(err)
-    return null
-   }
-  }
-
-  async function refreshSnapshots() {
-   try {
-    const result=await listSnapshots()
-    if(alive.alive) setSnapshots({...result,status:'done'})
-    return result.items
-   } catch (err) {
-    if(alive.alive) setSnapshots(previous=>({status:'error',items:previous&&previous.items?previous.items:[],error:err}))
-    return null
-   }
-  }
-
-  function showToast(text) {
-   toastSequence.current+=1
-   if(alive.alive) setToast({seq:toastSequence.current,text:text,tone:'success'})
-  }
-
-  const serverEnabled=!!(space&&space.enabled)
-  const displayedEnabled=pendingEnabled!==null?pendingEnabled:serverEnabled
-  const busyAny=!!busy
-  const loadingInitial=!space&&!spaceError
+   if(enter.current!==query||!matches||matches.loading)return
+   enter.current=null
+   if(current&&!detail&&document.activeElement===findFocusTarget(root.current,'input'))
+    root.current.querySelector('[data-result]')?.click()
+  },[matches,query,current,detail])
 
   async function toggleMemory(next) {
-   if(lock.current||!space) return
-   const desired=typeof next==='boolean'?next:!serverEnabled
+   if(lock.current||!space)return
    lock.current='toggle'
    setBusy('toggle')
-   setPendingEnabled(desired)
    setToggleError(null)
    try {
-    const result=await switchMemory(desired)
-    const nowOn=result&&typeof result.enabled==='boolean'?result.enabled:desired
-    if(alive.alive) {
-     setSpace(previous=>previous?Object.assign({},previous,{enabled:nowOn,stateError:false}):previous)
-     setPendingEnabled(null)
-    }
-    await refreshSpace()
-   } catch (err) {
-    if(alive.alive) {
-     setPendingEnabled(null)
-     const actual=await refreshSpace()
-     if(alive.alive&&(!actual||actual.enabled!==desired||actual.stateError)) {
-      setToggleError({error:err,desired:desired})
-     }
-    }
-   } finally {
-    lock.current=''
-    if(alive.alive) {
-     setPendingEnabled(null)
-     setBusy('')
-    }
-   }
+    const result=await switchMemory(next)
+    setSpace(previous=>({...previous,enabled:result.enabled??next,stateError:false}))
+   } catch {
+    const actual=await api('space',{presentation:true}).catch(()=>null)
+    if(actual&&!actual.stateError)setSpace(actual)
+    if(!actual||actual.stateError||actual.enabled!==next)setToggleError({next})
+   } finally {lock.current=false;setBusy('')}
   }
 
-  function retryToggle() {
-   if(toggleError) toggleMemory(toggleError.desired)
+  function savePosition() {return root.current?scrollHost(root.current).scrollTop:0}
+  function resetSearch() {
+   composing.current=false
+   focus.current={key:'input',top:0}
+   update('')
   }
-
-  function openRestoreFile(snapshot,path,title) {
-   if(lock.current) return
-   setRestoreError(null)
-   setRestoreTarget({kind:'file',snapshot:snapshot,path:path,title:title||path})
+  function switchTab(next) {
+   if(next===tab)return
+   enter.current=null
+   scroll.current[tab]=savePosition()
+   opening.current++
+   setPending(null)
+   setFailed(null)
+   setTab(next)
+   focus.current={key:'tab',top:scroll.current[next]}
+   reload()
   }
-
-  function openRestoreAll(snapshot) {
-   if(lock.current) return
-   setRestoreError(null)
-   setRestoreTarget({kind:'all',snapshot:snapshot})
+  function push(item,key) {
+   const top=savePosition()
+   setStack(old=>[...old,{...item,from:key,top}])
+   focus.current={key:'back',top:0}
   }
-
-  function closeRestoreModal() {
-   if(lock.current==='restore') return
-   setRestoreTarget(null)
-   setRestoreError(null)
+  function back() {
+   opening.current++
+   setPending(null)
+   setFailed(null)
+   focus.current={key:detail.from,top:detail.top}
+   setStack(stack.slice(0,-1))
+   if(stack.length===1)reload()
   }
-
-  async function confirmRestore() {
-   const target=restoreTarget
-   if(!target||lock.current) return
-   lock.current='restore'
-   setBusy('restore')
-   setRestoreError(null)
+  async function openFile(path,key,version=snapshot) {
+   const id=++opening.current
+   setPending(key)
+   setFailed(null)
    try {
-    const filePath=target.kind==='file'?target.path:undefined
-    await restoreSnapshot(target.snapshot.id,filePath)
-    if(alive.alive) {
-     setRestoreTarget(null)
-     setRestoreError(null)
-     setTab('current')
-     setHistoryResetNonce(value=>value+1)
-     requestSequence.current+=1
-     if(target.kind==='file') {
-      setCurrentRequest({seq:requestSequence.current,kind:'file',path:target.path,label:target.title||target.path})
-      showToast('已恢复文件：'+(target.title||target.path))
-     } else {
-      setCurrentRequest({seq:requestSequence.current,kind:'list'})
-      showToast('已恢复全部记忆')
-     }
+    const file=version?await readSnapshotFile(version.id,path):await readFile(path)
+    if(id===opening.current)push({snapshot:version,file},key)
+   } catch(error) {
+    if(id===opening.current){
+     setFailed({key,error,path})
+     focus.current={key}
     }
-    await Promise.all([refreshSpace(),refreshSnapshots()])
-   } catch (err) {
-    if(alive.alive) setRestoreError(err)
-   } finally {
-    lock.current=''
-    if(alive.alive) setBusy('')
+   } finally {if(id===opening.current)setPending(null)}
+  }
+  function searchKeys(event) {
+   if(dialog||detail||!current||composing.current||event.isComposing||event.keyCode===229)return
+   const field=event.target===findFocusTarget(root.current,'input')
+   const rows=[...root.current.querySelectorAll('[data-result]')]
+   const index=rows.indexOf(event.target)
+   if(!field&&index<0)return
+   if(field&&event.key==='Enter') {
+    event.preventDefault()
+    if(rows.length)rows[0].click()
+    else if(query&&(!matches||matches.loading))enter.current=query
+   } else if(['ArrowDown','ArrowUp'].includes(event.key)&&rows.length) {
+    event.preventDefault()
+    const next=index+(event.key==='ArrowDown'?1:-1)
+    reveal(root.current,next<0?findFocusTarget(root.current,'input'):rows[Math.min(next,rows.length-1)])
    }
   }
+  useEffect(()=>{
+   if(!root.current||dialog)return
+   function escape(event) {
+    if(event.key!=='Escape'||!root.current?.contains(event.target))return
+    if(composing.current||event.isComposing||event.keyCode===229){event.stopPropagation();return}
+    if(!detail&&!(current&&input))return
+    event.preventDefault()
+    event.stopPropagation()
+    if(detail)back()
+    else resetSearch()
+   }
+   window.addEventListener('keydown',escape,true)
+   return ()=>window.removeEventListener('keydown',escape,true)
+  })
 
-  function openClearConfirm() {
-   if(lock.current) return
-   setClearError(null)
-   setClearAcknowledged(false)
-   setClearOpen(true)
+  function ask(kind,file,blank) {
+   opening.current++
+   setPending(null)
+   setAck(false)
+   setProblem(null)
+   setDialog({kind,file,blank,snapshot})
   }
-
-  function cancelClearConfirm() {
-   if(lock.current==='clear') return
-   setClearOpen(false)
-   setClearAcknowledged(false)
-   setClearError(null)
+  useEffect(()=>{
+   if(!dialog||!root.current)return
+   // RiskConfirmation marks its checkbox as autofocus. Its footer owns
+   // cancel first, then the irreversible action, regardless of language.
+   const frame=requestAnimationFrame(()=>{
+    const modal=document.activeElement.closest('[role=dialog]')
+    if(!modal||!modal.querySelector('[data-modal-autofocus]'))return
+    if(clear)modal.classList.add('mt-risk')
+    modal.lastElementChild?.querySelector('button')?.focus()
+   })
+   return ()=>cancelAnimationFrame(frame)
+  },[dialog])
+  function cancel() {
+   if(lock.current)return
+   setDialog(null)
+   setProblem(null)
+   setAck(false)
   }
-
-  async function confirmClear() {
-   if(!clearOpen||!clearAcknowledged||lock.current) return
-   lock.current='clear'
-   setBusy('clear')
-   setClearError(null)
+  async function confirm() {
+   if(lock.current||!dialog||(clear&&!ack))return
+   lock.current=true
+   setBusy(dialog.kind)
+   setProblem(null)
    try {
-    await api('clear')
-    if(alive.alive) {
-     setClearOpen(false)
-     setClearAcknowledged(false)
-     setTab('current')
-     setHistoryResetNonce(value=>value+1)
-     requestSequence.current+=1
-     setCurrentRequest({seq:requestSequence.current,kind:'list'})
-     setSnapshots({status:'done',items:[],error:null})
-     showToast('已清空全部记忆')
-    }
-    await Promise.all([refreshSpace(),refreshSnapshots()])
-   } catch (err) {
-    if(alive.alive) setClearError(err)
-   } finally {
-    lock.current=''
-    if(alive.alive) setBusy('')
+    if(clear)await api('clear')
+    else await restoreSnapshot(dialog.snapshot.id,dialog.file?.path)
+    opening.current++
+    request.current++
+    setDialog(null)
+    setAck(false)
+    setFailed(null)
+    setToggleError(null)
+    setTab('current')
+    setStack([])
+    setInput('')
+    setQuery('')
+    setSearch(null)
+    setVersions({})
+    setSpace(null)
+    setHistory(null)
+    scroll.current={current:0,history:0}
+    focus.current={key:'tab',top:0}
+    reload()
+    setToast({key:clear?'cleared':single?'restored':'allDone',file:dialog.file})
+    if(single)await openFile(dialog.file.path,'restored',null)
+   } catch(error) {setProblem(error)}
+   finally {lock.current=false;setBusy('')}
+  }
+  function alert(text,action) {
+   return h('div',{className:'mt-alert',role:'alert'},text,
+    action&&h(Button,{size:'sm',onClick:action},t('retry')))
+  }
+  function row({key,icon,title,subtitle,trail,onClick,result,label}) {
+   return h('div',{key,className:'mt-entry'},
+    h(Button,{className:'mt-row','data-focus-key':key,'data-result':result?'':undefined,
+     'aria-label':label,'aria-busy':pending===key,onClick},
+     h(Icon,{name:icon}),
+     h('span',{className:'mt-copy'},
+      trail&&h('small',{className:'mt-trail'},trail),
+      h('strong',null,result?highlightText(title,query):title),
+      subtitle&&h('small',null,result?highlightText(subtitle,query):subtitle)),
+     pending===key?h('small',null,t('loading')):h(Icon,{name:'right',size:15})),
+    failed?.key===key&&alert(errorText(failed.error,t),onClick))
+  }
+  function fileRow(file,result=false) {
+   const key='row:'+file.path
+   const info=byPath.get(file.path)||file
+   const title=name(info)
+   const icon=topics[topic(file.path)]||'file'
+   const hint=caption(info)
+   if(!snapshot&&!result&&file.issue)return h('div',{key,className:'mt-entry'},
+    h('div',{className:'mt-row'},h(Icon,{name:icon}),h('div',{className:'mt-copy'},h('strong',null,title),
+     alert(t(file.issue==='missing'?'missing':'unreadable'),reload),
+     h(Button,{size:'sm',onClick:()=>switchTab('history')},t('history')))))
+   return row({key,icon,title,result,trail:hint||group(info),
+    subtitle:result?(file.snippet===title||!info.customTitle&&topic(file.path)&&file.snippet===file.name?'':file.snippet):snapshot?(info.issue?t('unreadable'):null):file.description||(!file.hasContent?t('empty'):null),
+    onClick:()=>openFile(file.path,key)})
+  }
+  const card=children=>h('div',{className:'mt-card'},children)
+  const status=text=>h('p',{className:'mt-status mt-muted',role:'status'},text)
+  function searchResults() {
+   const results=[...(matches?.results||[])]
+   // Built-in labels are translated only in settings. Include a match on
+   // the label that the user actually sees without changing model retrieval.
+   if(matches&&!matches.loading&&!matches.error)for(const file of roots) {
+    if(!file.issue&&!file.customTitle&&name(file).toLowerCase().includes(query.toLowerCase())
+      &&!results.some(item=>item.path===file.path))results.push(file)
    }
+   return h('section',{'aria-label':t('results')},
+    h('h3',{className:'mt-status mt-muted','aria-live':'polite'},
+     !matches||matches.loading?t('loading'):matches.error?t('results'):t(results.length===1?'one':'count',{count:results.length.toLocaleString(locale)})),
+    matches?.error&&alert(errorText(matches.error,t),()=>setRetry(n=>n+1)),
+    matches?.partial&&alert(t('partial'),()=>{reload();setRetry(n=>n+1)}),
+    results.length?card(results.map(file=>fileRow(file,true))):matches&&!matches.loading&&!matches.partial&&!matches.error&&
+     h('div',null,status(t('none')),h(Button,{onClick:resetSearch},t('reset'))),
+    matches?.nextCursor&&h(Button,{onClick:()=>lookup(matches.nextCursor)},t('more')))
+  }
+  function historyList() {
+   if(!history)return status(t('loading'))
+   return h('div',null,
+    history.error&&alert(errorText(history.error,t),reload),
+    !history.error&&!history.items.length&&status(t('noHistory')),
+    groupSnapshots(history.items,t,locale).map(day=>h('section',{key:day.key},
+     h('h3',{className:'mt-group'},day.label),
+     card(day.items.map(({item,summary})=>{
+      const key='snapshot:'+item.id
+      return row({key,icon:'clock',title:new Date(item.createdAt).toLocaleTimeString(locale),
+       label:t('openSnapshot',{time:time(item.createdAt),changes:summary}),subtitle:summary,
+       onClick:()=>push({snapshot:item},key)})
+     })))))
+  }
+  function list() {
+   const known=typeof space?.enabled==='boolean'&&!space.stateError
+   return h('div',null,
+    h('h2',{className:'mt-title'},t('title')),
+    h('div',{className:'mt-toggle mt-card'},
+     h('div',null,h('strong',null,t('toggle')),
+      toggleError?alert(t('saveFailed'),()=>toggleMemory(toggleError.next)):
+       !known&&space?alert(t('unknown'),reload):
+       h('div',{className:'mt-muted',id:'mt-description',role:'status'},t(!space?'loading':busy==='toggle'?'saving':space.enabled?'on':'off'))),
+     known&&h(Switch,{checked:space.enabled,label:t('toggle'),disabled:!!busy,
+      describedBy:toggleError?undefined:'mt-description',onChange:toggleMemory})),
+    h('div',{className:'mt-toolbar'},
+     h(SegmentedTabs,{className:'mt-tabs',label:t('title'),value:tab,onChange:switchTab,
+      items:['current','history'].map(value=>({value,label:t(value),id:'mt-tab-'+value,panelId:'mt-panel-'+value}))}),
+     current&&h('div',{className:'mt-search'},
+      h(Input,{className:'mt-input',value:input,placeholder:t('search'),'aria-label':t('search'),
+       'data-focus-key':'input',maxLength:200,autoComplete:'off',enterKeyHint:'search',
+       icon:h(Icon,{name:'search',size:16}),
+       onCompositionStart:()=>{composing.current=true},
+       onCompositionEnd:e=>{composing.current=false;update(e.target.value)},
+       onChange:e=>update(e.target.value)}),
+      input&&h(Button,{className:'mt-reset','aria-label':t('reset'),onClick:resetSearch},h(Icon,{name:'close',size:15})))),
+    h('div',{role:'tabpanel',id:'mt-panel-'+tab,'aria-labelledby':'mt-tab-'+tab},
+     !current?historyList():query?searchResults():!space?status(t('loading')):
+     memory?card(roots.map(file=>fileRow(file))):space.error?null:alert(t('unreadable'),reload)),
+    (!current||!input)&&h(Button,{className:'mt-clear',disabled:!!busy||empty,onClick:()=>ask('clear'),
+     icon:h(Icon,{name:'trash',size:16})},t('clear')))
   }
 
-  function changeTab(next) {
-   if(next!==tab) setTab(next)
+  function documentInfo(file) {
+   const fields=file.view||file
+   return {...fields,path:file.path}
+  }
+  function article(file) {
+   const info=documentInfo(file),path=file.path
+   const doc=prepareDocument(file.content,file,name(info),path,t)
+   const hit=text=>highlightText(text,current?query:'')
+   const links=extractLinks([doc.description,doc.body].join('\n'),path).filter(link=>!snapshot||byPath.has(link.path))
+   if(topic(path))for(const note of files) {
+    if(note.path.startsWith(path.slice(0,-3)+'/')&&!links.some(link=>link.path===note.path))
+     links.push({path:note.path,label:name(note)})
+   }
+   const blank=!doc.body.trim()&&!doc.description
+   const emptyFile=blank&&!links.length&&(snapshot||byPath.has(path)&&!byPath.get(path).hasContent)
+   const trail=caption(info)||group(byPath.get(path)||{})
+   const markdownLabels={code:{copyLabel:t('copy'),copiedLabel:t('copied')},footnotes:t('footnotes')}
+   return h('article',{className:'mt-article',key:path},
+    snapshot&&h('div',{className:'mt-version mt-muted',role:'note','aria-label':t('snapshot')},t('snapshot'),' · ',time(snapshot.createdAt)),
+    trail&&h('div',{className:'mt-muted'},trail),
+    h('h2',null,hit(name(info))),
+    doc.description&&h('p',{className:'mt-description mt-muted'},hit(doc.description)),
+    doc.body.trim()&&h('div',{ref:prose,className:'mt-prose',tabIndex:0,role:'region','aria-label':t('body')},
+     h(MarkdownText,{text:doc.body,labels:markdownLabels,omitHtml:true,textInteractionSource:true})),
+    emptyFile&&status(t(snapshot?'emptySnapshot':topic(path)?'emptyTopic':'emptyNote')),
+    links.length>0&&h('section',null,h('h3',{className:'mt-group'},t('related')),
+     card(links.map(link=>{
+      const key='link:'+link.path
+      return row({key,title:link.label,icon:'file',onClick:()=>openFile(link.path,key)})
+     }))),
+    snapshot?h(Button,{className:'mt-action',variant:'outline',disabled:!!busy,
+     onClick:()=>ask('file',info,blank&&!!topic(path))},t('restoreFile')):
+     !emptyFile&&h('details',null,h('summary',null,t('help')),h('p',null,t('answer'))))
+  }
+  function reader() {
+   const previous=stack.at(-2)
+   const source=previous?.file?name(documentInfo(previous.file)):t(previous?'detail':current&&query?'results':tab)
+   return h('div',null,
+    h(Button,{className:'mt-back','aria-label':t('back',{source}),'data-focus-key':'back',onClick:back,
+     icon:h(Icon,{name:'left',size:16})},source),
+    detail.file?article(detail.file):h('section',null,
+     h('div',{className:'mt-heading'},h('h2',{className:'mt-title'},t('detail')),
+      h(Button,{className:'mt-action',variant:'outline',disabled:!!busy,onClick:()=>ask('all')},t('restoreAll'))),
+     status(time(snapshot.createdAt)),files.length?card(files.map(file=>fileRow(file))):status(t('emptySnapshot'))))
   }
 
-  function retrySpace() {
-   if(space) return refreshSpace()
-   setSpaceNonce(value=>value+1)
-   return undefined
-  }
-
-  const clearDescription=CLEAR_DESCRIPTION+(clearError?' 上次操作失败：'+errorText(clearError):'')
-  const restoreIsFile=!!(restoreTarget&&restoreTarget.kind==='file')
-  const restoreTitle=restoreIsFile?'恢复此文件':'恢复全部记忆'
-  const restoreConfirmLabel=restoreIsFile?'确认恢复此文件':'确认恢复全部记忆'
-  const switchDescription=!space
-   ? (spaceError?'长期记忆状态暂时无法读取。':'正在读取长期记忆状态…')
-   : displayedEnabled
-    ? '记忆已开启：模型会在对话中按需读取和更新记忆。'
-    : '已停止注入记忆，并撤销插件追加的目录授权。'
-
-  function renderRestoreBody() {
-   if(!restoreTarget) return null
-   const snapshot=restoreTarget.snapshot
-   const fileCount=snapshot&&Array.isArray(snapshot.files)?snapshot.files.length:0
-   return h('div',{className:'mt-modal-body'},
-    h('dl',{className:'mt-confirm-facts'},
-     h('div',{className:'mt-fact'},
-      h('dt',null,'文件'),
-      h('dd',null,restoreIsFile
-       ? h('span',null,h('span',{className:'mt-fact-name'},restoreTarget.title||basename(restoreTarget.path)||restoreTarget.path),h('span',{className:'mt-fact-path'},restoreTarget.path))
-       : '全部记忆文件'+(fileCount?'（'+fileCount+' 个）':''))
-     ),
-     h('div',{className:'mt-fact'},h('dt',null,'快照时间'),h('dd',null,formatLocalDateTime(snapshot.createdAt))),
-     h('div',{className:'mt-fact'},
-      h('dt',null,'恢复范围'),
-      h('dd',null,restoreIsFile?'只恢复这个文件，其他记忆文件保持不变。':'整库将回到该时点的全部记忆，此后新增的记忆会从当前库移除。')
-     )
-    ),
-    h('p',{className:'mt-inline-note'},'恢复前若当前记忆有变化，会先保存快照；保存失败时不会执行恢复。'),
-    busy==='restore'&&h(InlineLoading,{label:'正在恢复记忆…'}),
-    restoreError&&h(ErrorBanner,{error:restoreError,onRetry:confirmRestore})
-   )
-  }
-
-  return h('section',{className:'mt-root',ref:rootRef,'aria-label':'Memory Together 设置','aria-busy':!!(busy||loadingInitial)},h('style',null,css),
-   h('div',{className:'mt-shell'},
-    h('header',{className:'mt-head'},
-     h('div',{className:'mt-brand'},
-      h('span',{className:'mt-mark'},h(Icon,{name:'book',size:24})),
-      h('div',null,h('h1',{className:'mt-title'},'Memory Together'),h('p',{className:'mt-sub'},'个人长期记忆设置'))
-     )
-    ),
-    h('section',{className:'mt-panel mt-toggle-row','aria-labelledby':'mt-toggle-title'},
-     h('div',{className:'mt-control-copy'},
-      h('h2',{className:'mt-section-title',id:'mt-toggle-title'},'长期记忆'),
-      h('p',{className:'mt-control-desc',id:'mt-toggle-desc'},switchDescription)
-     ),
-     h('div',{className:'mt-switch-control'},
-      h('span',{className:'mt-switch-state'},space?(displayedEnabled?'已开启':'已关闭'):'读取中'),
-      h(Switch,{
-       checked:displayedEnabled,
-       onChange:next=>toggleMemory(next),
-       label:'记忆总开关',
-       describedBy:'mt-toggle-desc',
-       disabled:!space||busyAny||loadingInitial
-      })
-     )
-    ),
-    toggleError&&h(ErrorBanner,{error:toggleError.error,onRetry:retryToggle,onDismiss:()=>setToggleError(null)}),
-    spaceError&&h(ErrorBanner,{error:spaceError,onRetry:retrySpace}),
-    space&&space.stateError&&h('div',{className:'mt-notice',role:'alert'},'开关配置无法读取，长期记忆已暂停。可重新开启以保存设置。'),
-    space&&space.memoryError&&h('div',{className:'mt-notice',role:'alert'},'当前主题格式异常，无法读取记忆。可在历史快照中恢复，或修复文件后重试。',h(Button,{onClick:retrySpace},'重试')),
-    space&&!displayedEnabled&&h('div',{className:'mt-notice',role:'status'},MEMORY_OFF_NOTICE),
-    h(SegmentedTabs,{
-     items:MEMORY_TABS,
-     value:tab,
-     onChange:changeTab,
-     label:'Memory Together 记忆视图',
-     className:'mt-tabs'
-    }),
-    busy==='toggle'&&h('div',{className:'mt-inline-loading mt-busy',role:'status'},h('span',{className:'mt-spinner','aria-hidden':'true'}),h('span',null,'正在保存长期记忆设置…')),
-    h('div',{id:'mt-panel-current',role:'tabpanel','aria-labelledby':'mt-tab-current',hidden:tab!=='current'},
-     h(CurrentMemory,{onHistory:()=>changeTab('history'),space:space,spaceError:spaceError,onRetrySpace:retrySpace,rootRef:rootRef,request:currentRequest,requestFocus:requestFocus,active:tab==='current'})
-    ),
-    h('div',{id:'mt-panel-history',role:'tabpanel','aria-labelledby':'mt-tab-history',hidden:tab!=='history'},
-     h(HistoryView,{snapshots:snapshots,onRetrySnapshots:()=>setSnapshotsNonce(value=>value+1),rootRef:rootRef,requestFocus:requestFocus,resetNonce:historyResetNonce,busyAny:busyAny,onRequestRestoreFile:openRestoreFile,onRequestRestoreAll:openRestoreAll,active:tab==='history'})
-    ),
-    h('section',{className:'mt-danger-zone','aria-labelledby':'mt-clear-title'},
-     h('div',{className:'mt-danger-copy'},
-      h('h2',{className:'mt-section-title',id:'mt-clear-title'},'清空全部记忆'),
-      h('p',{className:'mt-section-note'},'永久删除全部记忆和历史快照，九类主题恢复为空白，开关不变。')
-     ),
-     h(Button,{type:'button',variant:'outline',className:'mt-danger-outline',icon:h(Icon,{name:'trash',size:15}),disabled:busyAny,onClick:openClearConfirm},'清空全部记忆')
-    ),
-    h(RiskConfirmation,{
-     open:clearOpen,
-     title:'清空全部记忆',
-     description:clearDescription,
-     acknowledgeLabel:'我了解此操作无法撤销',
-     cancelLabel:'取消',
-     closeLabel:'关闭',
-     confirmLabel:'确认清空',
-     acknowledged:clearAcknowledged,
-     disabled:busy==='clear',
-     onAcknowledgedChange:setClearAcknowledged,
-     onCancel:cancelClearConfirm,
-     onConfirm:confirmClear
-    }),
-    h(Modal,{
-     open:!!restoreTarget,
-     onClose:closeRestoreModal,
-     title:restoreTitle,
-     tone:'warning',
-     closeLabel:'关闭',
-     footer:h('div',{className:'mt-modal-actions'},
-      h(Button,{type:'button',variant:'outline',disabled:busy==='restore',onClick:closeRestoreModal},'取消'),
-      h(Button,{type:'button',variant:'primary',disabled:busy==='restore',onClick:confirmRestore},restoreConfirmLabel)
-     )
-    },renderRestoreBody()),
-    toast&&h(Toast,{
-     key:toast.seq,
-     text:toast.text,
-     tone:toast.tone,
-     onDone:()=>{if(alive.alive)setToast(current=>current&&current.seq===toast.seq?null:current)}
-    })
-   )
-  )
+  return h('section',{ref:root,className:'mt-root','aria-label':t('title'),onKeyDown:searchKeys},
+   h('style',null,css),detail?reader():list(),
+   failed?.key==='restored'&&alert(errorText(failed.error,t),()=>openFile(failed.path,'restored',null)),
+   h(RiskConfirmation,{open:clear,title:t('clearTitle'),
+    description:[t('clearImpact'),problem&&errorText(problem,t)].filter(Boolean).join(' '),
+    cancelLabel:t('cancel'),closeLabel:t('close'),confirmLabel:t(problem?'retry':'delete'),
+    acknowledgeLabel:t('ack'),acknowledged:ack,disabled:!!busy,
+    onAcknowledgedChange:setAck,onCancel:cancel,onConfirm:confirm}),
+   h(Modal,{open:!!dialog&&!clear,onClose:cancel,title:t(single?'fileTitle':'allTitle'),
+    className:'mt-dialog',contentClassName:'mt-dialog-body',tone:'warning',closeLabel:t('close'),
+    footer:h('div',{className:'mt-actions'},
+     h(Button,{variant:'outline','data-modal-autofocus':true,onClick:cancel,disabled:!!busy},t('cancel')),
+     h(Button,{variant:'primary',onClick:confirm,disabled:!!busy},t(busy?'saving':problem?'retry':single?'fileConfirm':'allConfirm')))},
+    dialog&&!clear&&h('div',null,
+     h('div',{className:'mt-facts'},h('strong',null,single?name(dialog.file):t('allFiles')),
+      single&&caption(dialog.file)&&h('div',null,caption(dialog.file)),h('div',null,time(dialog.snapshot.createdAt))),
+     t(single?dialog.blank?'emptyImpact':'fileImpact':'allImpact'),
+     problem&&alert(errorText(problem,t)))),
+   toast&&h(Toast,{text:t(toast.key,toast.file?{name:name(toast.file)}:{}),tone:'success',onDone:()=>setToast(null)}))
  }
 
- return {inject:['slots'],apply(ctx){
-  const mount=()=>ctx.slots.inject('settings.section',()=>ctx.slots.register({name:'settings.section', id:'memory-together', order:15, label:()=> 'Memory Together'}, Page))
-  return typeof ctx.effect==='function'?ctx.effect(mount):mount()
+ return {inject:['slots','locale'],apply(ctx){
+  ctx.effect(()=>ctx.locale.register(NS,dictionaries))
+  const t=ctx.locale.bind(NS)
+  return ctx.effect(()=>ctx.slots.inject('settings.section',()=>ctx.slots.register({
+   name:'settings.section',id:NS,locale:NS,order:15,label:()=>t('title')
+  },Page)))
  }}
 }})

@@ -9,33 +9,26 @@ Memory Together 是 DeepSeek Harness 的长期记忆插件。它让模型在正�
 
 本文说明当前源码的行为。开发设计见[产品需求](docs/PRD.md)、[架构](docs/architecture.md)、[界面](docs/ui-design.md)和[测试与验收](docs/testing.md)。
 
-## 安装
+## 安装与升级到 0.4.0
 
-> 请先禁用或卸载旧插件 `dsh-explore-together`，避免两个插件同时向同一批预设注入记忆能力。旧插件的数据保持原样：Memory Together 不迁移、不读取、也不删除旧数据。
+需要 DeepSeek Harness Web `0.3.0-rc.1` 至 `0.3.0-rc.5` 和 Node.js 24 或更高版本。包名为 `dsh-memory-together`，仓库名为 `memory-together`。参见[版本说明](https://github.com/ChosenEcho/memory-together/blob/v0.4.0/CHANGELOG.md)。
 
-1. 备份 Harness profile。
-2. 停用旧插件：在 DSH 插件管理中禁用，或运行：
+1. 确认正在使用的 profile 和 `$DSH_HOME`（默认 `~/.dsh`）。结束写入并退出 Harness，备份 profile 和已有的整个 `$DSH_HOME/memory-together/` 到受保护的位置，包含正文、快照和开关状态。**升级无需清空记忆**。
+2. 如果还在使用旧版 Explore，先禁用它，或执行 `dsh plugin --profile web remove dsh-explore-together`。不要同时启用两个插件。一起记忆不会读取、迁移或删除 Explore 的旧数据。
+3. 选一种安装方式，避免重复安装。
+   - **插件索引**　已添加[一起试试插件索引](https://github.com/ChosenEcho/dsh-plugin-index)的用户，在插件管理中刷新索引，搜索「一起记忆」，核对包名和版本后安装或更新。若仍显示旧版，请等待索引同步，或在标签发布后使用下方命令。
+   - **GitHub 指定版本**　首次安装直接执行下方命令。已有旧版一起记忆时，先在备份后执行 `dsh plugin --profile web remove dsh-memory-together`，保留原数据目录，再装指定版本。
 
-   ```sh
-   dsh plugin --profile web remove dsh-explore-together
-   ```
+     ```sh
+     dsh plugin --profile web add github:ChosenEcho/memory-together#v0.4.0
+     ```
 
-3. 在 DeepSeek Harness Web profile 中安装新插件：
-
-   ```sh
-   dsh plugin --profile web add github:ChosenEcho/memory-together
-   ```
-
-   也可以把仓库地址交给有本机 profile 访问权限的 AI 助手，要求先检查 Harness 与 Node.js 版本、确认 profile 路径、备份配置，再按官方流程安装，并在重启后确认插件加载；执行前查看计划修改的文件。
-
-4. 完整重启 Harness，让 Host 运行时与设置页加载新插件。
-
-运行环境：DeepSeek Harness Web `0.3.0-rc.1` 至 `0.3.0-rc.5`、Node.js 24+（以 [package.json](package.json) 的 `engines` 为准）。
+4. 完整重启 Harness，在插件管理中确认版本为 `0.4.0`。升级后在「设置 → 一起记忆」核对原有主题、关联笔记、历史快照和开关状态。若原有记忆意外显示为空，先停止写入，核对 profile 和数据目录，保留备份与现场文件，切勿清空。
 
 ### 首次启动与验收提示
 
 - 首次启用会在 `$DSH_HOME/memory-together/` 自动创建目录和九份空主题文件，主题索引在读取时动态生成，记忆默认开启（`state.json` 只在切换开关后写入；`$DSH_HOME` 默认是 `~/.dsh`）。没有首次建档、选择档案或邀请体验，打开就是九类空记忆。
-- 打开 DSH 设置 →「Memory Together」，应能看到九张空主题卡片与记忆开关。
+- 打开「设置 → 一起记忆」，应能看到长期记忆开关和九个空白主题组成的列表。
 - 新开一个空白会话。插件只对 `standard`、`chat`、`ptc`、`minimal`、`cordis` 五个官方默认预设注入英文总则、记忆目录与索引；自定义和内部预设不注入。运行期配置 `config.presets` 可覆盖允许列表，空数组表示不注入。`chat` 与其他允许预设使用同一注入逻辑，不安装或筛选工具列表，各预设沿用自身已有的文件工具。
 - 对话区不会出现记忆提示、徽标或确认框；DSH 宿主自身可能展示工具调用卡片，这由宿主决定。
 
@@ -106,9 +99,9 @@ Memory Together 是 DeepSeek Harness 的长期记忆插件。它让模型在正�
 
 ## 设置页
 
-用户主动打开 DSH 设置 →「Memory Together」才会看到记忆内容；它不会主动弹出或打断当前任务。页面顶部常驻记忆开关，中部通过「当前记忆」「历史快照」标签切换，底部单独放置「清空全部记忆」。
+打开「设置 → 一起记忆」（Settings → Memory Together），在「当前记忆」和「历史快照」之间切换。「清空全部记忆」仅在未搜索的主题列表和历史列表底部显示。
 
-- **当前记忆**：按顺序显示九个主题的标题和可用摘要；点开可阅读只读 Markdown 正文、打开关联子文件，并支持关键词搜索。不提供手工编辑框，修改记忆由模型通过 DSH 原生文件工具完成。
+- **当前记忆**：按顺序显示九个主题的标题和可用摘要；点开可阅读只读 Markdown 正文、逐层打开关联笔记。搜索结果会突出显示命中词，返回列表可继续查看原来的结果。不提供手工编辑框，修改记忆由模型通过 DSH 原生文件工具完成。
 - **历史快照**：按本地日期倒序展示快照及相对上一份保留快照变化的文件；打开后可查看当时的全部记忆文件和只读正文。浏览历史不会修改当前记忆。
 - **恢复与清空**：快照内可恢复单个文件或整库，单文件恢复不改其他文件。底部清空使用 `RiskConfirmation`，勾选「我了解此操作无法撤销」并确认后，永久删除当前记忆和全部快照，恢复为九类空主题并保留开关状态。会话正在写入时，恢复和清空提示稍后重试；恢复前保存当前变化的快照失败时终止操作并保留现有记忆。
 
@@ -149,24 +142,18 @@ Memory Together 是 DeepSeek Harness 的长期记忆插件。它让模型在正�
 
 ## 已知限制
 
-- **宿主界面**：DSH 宿主可能按自身方式展示原生文件工具调用，这由宿主决定；Memory Together 不新增记忆专属的对话界面、对话徽标或对话内确认框。设置页内的本地确认只用于用户主动发起的彻底删除或清空。
+- **宿主界面**：DSH 宿主可能按自身方式展示原生文件工具调用，这由宿主决定；Memory Together 不新增记忆专属的对话界面、对话徽标或对话内确认框。恢复单份记忆、恢复全部记忆和永久清空都需要在设置页确认。
 - **没有证据与完整版本历史**：不保存原话证据、引用标记、来源字段、回执或审计页面。日常快照按保留规则自动清理，不等同于保存每一次修改的完整版本历史。
 - **没有同步与加密**：数据以明文 Markdown 保存在本机 `$DSH_HOME/memory-together/`，不跨设备同步、不加密。请自行保护本机账户与磁盘；不要把密码、令牌等凭据交给助手。提示词要求模型不记录此类凭据，但插件不保证能拦截所有敏感信息。
 - **单一记忆空间**：没有档案、档案切换或会话绑定；没有向量检索、外部模型整理或嵌入。
 - **依赖模型判断**：是否写入、改写、合并、删除，以及能否保持静默和不汇报记忆操作，取决于真实模型的行为。单元测试和剧本回放只能验证原生工具调用、索引、快照与权限契约，不能证明模型会自主做到。在完成真实模型观察并记录证据之前，这些行为按未验证处理，不要宣称已验证；验证要求见[测试与验收](docs/testing.md)。
-- **环境**：目标环境为 DeepSeek Harness Web `0.3.0-rc.1` 至 `0.3.0-rc.5` 与 Node.js 24+；其他 Harness 版本、Desktop 端和其他设备未由本说明保证。
+- **环境**　本说明适用于 DeepSeek Harness Web `0.3.0-rc.1` 至 `0.3.0-rc.5` 和 Node.js 24+，未覆盖 Desktop 端或其他设备。
 
 ## 开发与测试
 
-需要 Node.js 24+。在仓库根目录运行：
+从[文档导航](docs/README.md)和[开发约定](AGENTS.md)开始。本仓直接发布运行文件，无需构建。Node.js 24 下可用 `npm run check` 检查清单，用 `npm test` 运行模块及集成测试。
 
-```sh
-npm test
-```
-
-`npm run check` 执行本仓 L0 静态检查。`npm test` 是单元测试入口，执行 `node --test *.test.mjs`，包含 `memory-store.test.mjs`、`snapshots.test.mjs`、`runtime.test.mjs`、`settings.test.mjs`、`client.test.mjs`、`integration.test.mjs`。仓库没有构建步骤：`index.mjs`、`runtime.mjs`、`memory-store.mjs`、`snapshots.mjs`、`client.js` 与 `guidance.md` 是运行时发布文件，`docs/PRD.md`、`docs/architecture.md`、`docs/ui-design.md` 与 `docs/testing.md` 是随包发布的四份设计文档。
-
-宿主回归和真实模型验收见[测试与验收](docs/testing.md)。发布前核对[本仓清单](RELEASING.md)。
+按[测试规范](docs/testing.md)准备 Python 环境后，在仓库根目录运行 `npm run regression`。核对[需求覆盖](docs/coverage.md)和基线差异，发布前查看[发布清单](RELEASING.md)。
 
 ---
 

@@ -4,4 +4,4 @@ results/
 .DS_Store
 /testkit-results*/
 __pycache__/
-
+/.regression/

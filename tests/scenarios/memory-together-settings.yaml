@@ -84,57 +84,57 @@ steps:
       - {wait: 300}
       - {click: {role: menuitem, name: 设置, exact: false}}
       - {wait: 500}
-      - {click: {role: button, name: Memory Together}}
+      - {click: {role: button, name: 一起记忆}}
       - {wait: 900}
     expect:
       ui:
-        - {role: heading, name: Memory Together}
-        - {role: switch, name: 记忆总开关}
+        - {role: heading, name: 一起记忆}
+        - {role: switch, name: 长期记忆}
         - {role: tab, name: 当前记忆}
         - {role: tab, name: 历史快照}
-        - {role: button, name: Material living conditions, exact: false, contains: 暂无记忆}
-        - {role: button, name: Social relationships, exact: false, contains: 暂无记忆}
-        - {role: button, name: Identity and social context, exact: false, contains: 暂无记忆}
-        - {role: button, name: Personal history, exact: false, contains: 暂无记忆}
-        - {role: button, name: Knowledge and abilities, exact: false, contains: 暂无记忆}
+        - {role: button, name: 生活条件, exact: false, contains: 暂无记忆}
+        - {role: button, name: 社会关系, exact: false, contains: 暂无记忆}
+        - {role: button, name: 身份与处境, exact: false, contains: 暂无记忆}
+        - {role: button, name: 个人经历, exact: false, contains: 暂无记忆}
+        - {role: button, name: 知识与能力, exact: false, contains: 暂无记忆}
         - {role: button, name: Interests and desires, exact: false, contains: V2 interests summary.}
         - {role: button, name: Values and beliefs, exact: false, contains: V2 values summary.}
-        - {role: button, name: Activities and works, exact: false, contains: 暂无记忆}
-        - {role: button, name: Possibilities not yet realized, exact: false, contains: 暂无记忆}
+        - {role: button, name: 活动与作品, exact: false, contains: 暂无记忆}
+        - {role: button, name: 未来的可能性, exact: false, contains: 暂无记忆}
   - do:
       - {click: {role: button, name: Interests and desires, exact: false}}
     expect:
       ui:
         - {role: region, name: 记忆正文，只读, contains: V2_ROOT_BODY}
-        - {role: button, name: 练琴笔记}
+        - {role: button, name: 练琴笔记, exact: false}
   - do:
-      - {click: {role: button, name: 练琴笔记}}
+      - {click: {role: button, name: 练琴笔记, exact: false}}
     expect:
       ui:
         - {role: region, name: 记忆正文，只读, contains: V2_PIANO_CHILD}
-        - {role: button, name: 返回上一级文件, exact: false}
+        - {role: button, name: 返回Interests and desires, exact: false}
   - do:
-      - {click: {role: button, name: 返回上一级文件, exact: false}}
+      - {click: {role: button, name: 返回Interests and desires, exact: false}}
     expect:
       ui:
         - {role: region, name: 记忆正文，只读, contains: V2_ROOT_BODY}
-        - {role: button, name: 练琴笔记, focused: true}
+        - {role: button, name: 练琴笔记, exact: false, focused: true}
   - do:
-      - {click: {role: button, name: 返回主题, exact: false}}
+      - {click: {role: button, name: 返回当前记忆, exact: false}}
       - {fill: {label: 搜索记忆, value: V2_PIANO_CHILD}}
-      - {click: {role: button, name: 搜索}}
       - {wait: 700}
     expect:
       ui:
-        - {role: heading, name: 搜索结果}
-        - {role: button, name: 打开记忆文件, exact: false, contains: V2_PIANO_CHILD}
+        - {role: heading, name: 找到, exact: false}
+        - {within: {role: region, name: 一起记忆}, role: button, name: piano.md, exact: false, contains: V2_PIANO_CHILD}
   - do:
-      - {click: {role: button, name: 打开记忆文件, exact: false}}
+      - {press: ArrowDown}
+      - {press: Enter}
       - {wait: 700}
     expect:
       ui:
         - {role: region, name: 记忆正文，只读, contains: V2_PIANO_CHILD}
-        - {text: 只读正文, exact: false}
+        - {text: 如何更正这份记忆？}
         - {role: button, name: 返回搜索结果, exact: false}
   - do:
       - {click: {role: button, name: 返回搜索结果, exact: false}}
@@ -142,7 +142,7 @@ steps:
     expect:
       ui:
         - {label: 搜索记忆, value: V2_PIANO_CHILD}
-        - {role: button, name: 打开记忆文件, exact: false, focused: true}
+        - {within: {role: region, name: 一起记忆}, role: button, name: piano.md, exact: false, focused: true}
   - do:
       - {click: {role: tab, name: 历史快照}}
       - {wait: 700}
@@ -155,21 +155,21 @@ steps:
       - {wait: 800}
     expect:
       ui:
-        - {role: button, name: 打开快照文件, exact: false}
+        - {role: button, name: 生活条件, exact: false}
         - {role: button, name: 恢复全部记忆}
   - do:
       - {click: {role: button, name: 恢复全部记忆}}
       - {wait: 300}
     expect:
       ui:
-        - {role: button, name: 确认恢复全部记忆}
-        - {role: button, name: 取消}
+        - {role: button, name: 全部恢复}
+        - {role: button, name: 取消, focused: true}
   - do:
-      - {click: {role: button, name: 取消}}
+      - {press: Escape}
       - {wait: 300}
     expect:
       ui:
-        - {role: button, name: 确认恢复全部记忆, state: hidden}
+        - {role: button, name: 全部恢复, state: hidden}
       files:
         ../../../.dsh/memory-together/memory/interests/piano.md:
           contains: ['V2_PIANO_CHILD']
@@ -180,7 +180,7 @@ steps:
   - do:
       - {click: {role: button, name: 恢复全部记忆}}
       - {wait: 200}
-      - {click: {role: button, name: 确认恢复全部记忆}}
+      - {click: {role: button, name: 全部恢复}}
       - {wait: 1000}
     expect:
       ui:
@@ -202,39 +202,38 @@ steps:
       - {wait: 500}
       - {click: {role: button, name: 查看快照, exact: false}}
       - {wait: 700}
-      - {click: {role: button, name: 打开快照文件 interests/piano.md, exact: false}}
+      - {click: {within: {role: region, name: 一起记忆}, role: button, name: piano.md, exact: false}}
       - {wait: 700}
     expect:
       ui:
         - {role: region, name: 记忆正文，只读, contains: V2_PIANO_CHILD}
-        - {role: note, name: 历史快照信息, exact: false, contains: 快照时间}
-        - {role: note, name: 历史快照信息, exact: false, contains: 查看历史不会修改当前记忆}
-        - {role: button, name: 恢复此文件}
+        - {role: note, name: 快照, contains: 快照}
+        - {role: button, name: 恢复这份记忆}
       files:
         ../../../.dsh/memory-together/memory/interests/piano.md:
           contains: ['V1_PIANO_CHILD']
           absent: ['V2_PIANO_CHILD']
   - do:
-      - {click: {role: button, name: 恢复此文件}}
+      - {click: {role: button, name: 恢复这份记忆}}
       - {wait: 300}
     expect:
       ui:
-        - {role: button, name: 确认恢复此文件}
-        - {role: button, name: 取消}
+        - {role: button, name: 恢复}
+        - {role: button, name: 取消, focused: true}
   - do:
-      - {click: {role: button, name: 取消}}
+      - {press: Escape}
       - {wait: 300}
     expect:
       ui:
-        - {role: button, name: 确认恢复此文件, state: hidden}
+        - {role: button, name: 恢复, state: hidden}
       files:
         ../../../.dsh/memory-together/memory/interests/piano.md:
           contains: ['V1_PIANO_CHILD']
           absent: ['V2_PIANO_CHILD']
   - do:
-      - {click: {role: button, name: 恢复此文件}}
+      - {click: {role: button, name: 恢复这份记忆}}
       - {wait: 200}
-      - {click: {role: button, name: 确认恢复此文件}}
+      - {click: {role: button, name: 恢复}}
       - {wait: 1000}
     expect:
       ui:
@@ -252,23 +251,23 @@ steps:
         ../../../.dsh/memory-together/memory/interests/after.md:
           exists: false
   - do:
-      - {click: {role: switch, name: 记忆总开关}}
+      - {press: Escape}
+      - {click: {role: switch, name: 长期记忆}}
       - {wait: 700}
     expect:
       ui:
-        - {text: 已关闭长期记忆。已有记忆和快照会保留，正在执行的操作可能继续完成。, exact: false}
+        - {text: 已有记忆和快照会保留，正在进行的操作可能继续。, exact: false}
   - do:
       - {click: {role: tab, name: 历史快照}}
       - {wait: 300}
       - {click: {role: tab, name: 当前记忆}}
       - {wait: 300}
       - {fill: {label: 搜索记忆, value: V2_PIANO_CHILD}}
-      - {click: {role: button, name: 搜索}}
       - {wait: 700}
     expect:
       ui:
-        - {role: button, name: 打开记忆文件, exact: false, contains: V2_PIANO_CHILD}
-        - {text: 已关闭长期记忆。已有记忆和快照会保留，正在执行的操作可能继续完成。, exact: false}
+        - {within: {role: region, name: 一起记忆}, role: button, name: piano.md, exact: false, contains: V2_PIANO_CHILD}
+        - {text: 已有记忆和快照会保留，正在进行的操作可能继续。, exact: false}
   - do:
       - {click: {role: tab, name: 历史快照}}
       - {wait: 500}
@@ -276,18 +275,18 @@ steps:
       - {wait: 700}
     expect:
       ui:
-        - {role: button, name: 打开快照文件, exact: false}
+        - {role: button, name: 生活条件, exact: false}
         - {role: button, name: 恢复全部记忆}
-        - {text: 已关闭长期记忆。已有记忆和快照会保留，正在执行的操作可能继续完成。, exact: false}
+        - {role: switch, name: 长期记忆, state: hidden}
   - do:
       - {click: {role: button, name: 恢复全部记忆}}
       - {wait: 200}
-      - {click: {role: button, name: 确认恢复全部记忆}}
+      - {click: {role: button, name: 全部恢复}}
       - {wait: 1000}
     expect:
       ui:
         - {text: 已恢复, exact: false}
-        - {text: 已关闭长期记忆。已有记忆和快照会保留，正在执行的操作可能继续完成。, exact: false}
+        - {text: 已有记忆和快照会保留，正在进行的操作可能继续。, exact: false}
       files:
         ../../../.dsh/memory-together/memory/interests/piano.md:
           contains: ['V1_PIANO_CHILD']

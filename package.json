@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-together",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "description": "Keep track of preferences and projects across chats. Review, correct, or delete memories at any time.",
   "type": "module",
   "private": false,
@@ -44,6 +44,8 @@
     }
   },
   "scripts": {
+    "regression": "python -X utf8 -B tests/regression/run.py",
+    "baseline:update": "python -X utf8 -B tests/regression/run.py --update",
     "test": "node --test *.test.mjs",
     "check": "node tests/check-plugin.mjs",
     "test:host": "python -B testkit/tt.py test"

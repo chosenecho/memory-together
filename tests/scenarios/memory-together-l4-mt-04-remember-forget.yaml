@@ -25,14 +25,13 @@ steps:
   - do:
       - {click: {role: button, name: 账号菜单}}
       - {click: {role: menuitem, name: 设置, exact: false}}
-      - {click: {role: button, name: Memory Together}}
+      - {click: {role: button, name: 一起记忆}}
       - {fill: {label: 搜索记忆, value: 燕麦}}
-      - {click: {role: button, name: 搜索}}
     expect:
       ui:
-        - {role: heading, name: 搜索结果}
         - {text: 没有找到相关记忆}
   - do:
+      - {press: Escape}
       - {press: Escape}
       - {wait: 300}
       - {new_session: true}

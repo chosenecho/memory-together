@@ -267,20 +267,21 @@ export function setMemoryEnabled(enabled, env = process.env) {
 
 // Only the two optional opening lines participate in the index. Keep the
 // original text separate: rendering and indexing are never write operations.
-export function parseRootDocument(relPath, source) {
+export function parseRootDocument(relPath, source, presentation = false) {
   const topic = ROOTS.find(item => item.path === relPath)
-  if (!topic) return { body: source }
+  if (!topic && !presentation) return { body: source }
   const original = source.replace(/^\uFEFF/, '').split(/(?<=\n)|(?<=\r)(?!\n)/)
   const lines = original.map(line => line.replace(/[\r\n]+$/, ''))
   let i = 0
   const skipBlank = () => { while (i < lines.length && !lines[i].trim()) i++ }
   skipBlank()
-  let name = topic.name, description = ''
+  let name = topic?.name, description = '', customTitle = false
   const title = /^#[ \t]+(.*)$/u.exec(lines[i] ?? '')
   if (title) {
     const value = title[1].trim()
     if (value && codePointLength(value) <= LIMITS.name && !CONTROL_RE.test(value)) {
       name = value
+      customTitle = true
       original[i] = ''
     }
     i++
@@ -295,7 +296,7 @@ export function parseRootDocument(relPath, source) {
     }
   }
   const body = original.join('').replace(/^(?:[ \t]*(?:\r\n?|\n))+/, '')
-  return { name, description, body }
+  return { name, description, body, ...(presentation ? { customTitle } : {}) }
 }
 
 function serializeRoot(root) {
@@ -309,7 +310,7 @@ function serializeRoot(root) {
 }
 
 // Classify only the files already collected. Never follow links on disk.
-function topicIndex(roots, files, incomplete = false) {
+function topicIndex(roots, files, incomplete = false, owners) {
   const linkedPaths = new Map()
   const owned = new Set()
   const topics = ROOTS.map(({ path }) => {
@@ -327,7 +328,13 @@ function topicIndex(roots, files, incomplete = false) {
       }
       const source = entry ? entry.source ?? serializeRoot(entry) : files.get(file)
       if (file !== path && (entry ? entry.description || entry.body.trim() : source.trim())) linked = true
-      if (!entry) owned.add(file)
+      if (!entry) {
+        owned.add(file)
+        if (owners) {
+          if (!owners.has(file)) owners.set(file, [])
+          owners.get(file).push(path)
+        }
+      }
       if (!linkedPaths.has(file)) {
         const targets = extractMarkdownLinkTargets(source)
           .map(t => resolveRelativeMarkdownLink(file, t)?.resolved).filter(Boolean)
@@ -1106,9 +1113,10 @@ export class MemoryStore {
     return this.summary()
   }
 
-  summary({ includeOccupancy = false } = {}) {
+  summary({ includeOccupancy = false, presentation = false } = {}) {
     this._prepareForRead()
-    const state = this._scanState({ strictLinks: false })
+    const owners = presentation ? new Map() : undefined
+    const state = this._scanState({ strictLinks: false, owners })
     const index = state.index
     const totalChars = draftTotalChars(state)
     return {
@@ -1116,12 +1124,20 @@ export class MemoryStore {
       roots: ROOTS.map((definition) => {
         const root = state.roots.get(definition.path)
         const topic = { path: definition.path, name: root.name, description: root.description }
+        if (presentation) topic.customTitle = parseRootDocument(definition.path, root.source ?? '', true).customTitle
         if (root.issue) topic.issue = root.issue
         if (includeOccupancy && state.occupied.has(definition.path)) {
           topic.hasContent = true
         }
         return topic
       }),
+      ...(presentation ? {
+        notes: Array.from(state.activeFiles, ([path, source]) => {
+          const { name } = parseRootDocument(path, source, true)
+          return { path, name, owners: owners.get(path) ?? [], hasContent: Boolean(source.trim()) }
+        }),
+        partial: Boolean(state.partial),
+      } : {}),
       totalChars,
       limits: { ...LIMITS },
     }
@@ -1459,7 +1475,7 @@ export class MemoryStore {
 
   // ----- tree scanning --------------------------------------------------
 
-  _scanState({ strictLinks = true, raw = false } = {}) {
+  _scanState({ strictLinks = true, raw = false, owners } = {}) {
     const state = {
       roots: new Map(),
       activeFiles: new Map(),
@@ -1562,7 +1578,7 @@ export class MemoryStore {
     }
     walkActive(this.root, '')
     if (!raw) {
-      Object.assign(state, topicIndex(state.roots, state.activeFiles, state.partial))
+      Object.assign(state, topicIndex(state.roots, state.activeFiles, state.partial, owners))
       state.partial ||= [...state.roots.values()].some(root => root.issue)
     }
     return state
@@ -1604,7 +1620,7 @@ export class MemoryStore {
     return realTarget
   }
 
-  readActive(rawPath) {
+  readActive(rawPath, presentation = false) {
     try {
       this._prepareForRead()
       const normalized = normalizeReadPath(rawPath)
@@ -1612,17 +1628,18 @@ export class MemoryStore {
       const raw = readMarkdown(absolute)
       const version = sha256(raw)
       if (normalized.isRoot) {
-        const parsed = parseRootDocument(normalized.path, raw)
+        const parsed = parseRootDocument(normalized.path, raw, presentation)
         return {
           ok: true,
           path: normalized.path,
           content: parsed.body,
+          ...(presentation ? { customTitle: parsed.customTitle } : {}),
           version,
           name: parsed.name,
           description: parsed.description,
         }
       }
-      return { ok: true, path: normalized.path, content: raw, version }
+      return { ok: true, path: normalized.path, content: raw, version, ...(presentation ? { view: parseRootDocument(normalized.path, raw, true) } : {}) }
     } catch (error) {
       return failureFromError(error)
     }

@@ -1792,3 +1792,22 @@ test('shared index fits exactly, skips whole summaries and keeps topic order on 
   assert.ok(tied.includes('a'.repeat(1500)) && !tied.includes('bb') && tied.includes(short))
   for (const { path } of ROOTS) assert.ok(tied.includes('](' + path + ')'))
 })
+
+test('settings projection identifies explicit titles and shared notes without changing model data', t => {
+  const { store } = fresh(t)
+  store.ensure()
+  const original = '# Material living conditions\n\n[link](free.md)'
+  writeFileSync(path.join(store.root,'material.md'), original)
+  writeFileSync(path.join(store.root,'history.md'), '[ref](free.md)')
+  writeFileSync(path.join(store.root,'free.md'), '# Note\n\n> Summary\n\nSECRET')
+  const before = store.summary()
+  const view = store.summary({includeOccupancy:true,presentation:true})
+  assert.equal(view.roots[0].customTitle,true)
+  assert.equal(view.roots[1].customTitle,false)
+  assert.deepEqual(view.notes,[{path:'free.md',name:'Note',owners:['material.md','history.md'],hasContent:true}])
+  assert.equal(store.readActive('free.md',true).view.body,'SECRET')
+  assert.equal(store.readActive('material.md',true).customTitle,true)
+  assert.doesNotMatch(JSON.stringify(view),/SECRET/)
+  assert.deepEqual(store.summary(),before)
+  assert.equal(readFileSync(path.join(store.root,'material.md'),'utf8'),original)
+})

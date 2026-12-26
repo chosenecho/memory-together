@@ -982,7 +982,7 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   const rootUrl = new URL('./', import.meta.url)
   const pkg = JSON.parse(readFileSync(new URL('package.json', rootUrl), 'utf8'))
   assert.equal(pkg.name, 'dsh-memory-together')
-  assert.equal(pkg.version, '0.3.2')
+  assert.equal(pkg.version, '0.4.0')
   assert.equal(pkg.type, 'module')
   assert.deepEqual(pkg.exports, {
     './locale/en.json': './locale/en.json',
@@ -1088,7 +1088,7 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   assert.match(standard, /^\s*- tool: write$/m)
   assert.match(standard, /file_path: \.\.\/\.\.\/\.\.\/\.dsh\/memory-together\/memory\/interests\.md/)
   assert.match(standard, /^\s*- \{new_session: true\}$/m)
-  for (const label of ['name: Memory Together', 'name: 记忆总开关', 'name: 清空全部记忆']) {
+  for (const label of ['name: 一起记忆', 'name: 长期记忆', 'name: 清空全部记忆']) {
     assert.ok(standard.includes(label), `standard scenario should cover ${label}`)
   }
 

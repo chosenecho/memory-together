@@ -56,9 +56,9 @@ steps:
       - {wait: 300}
       - {click: {role: menuitem, name: 设置, exact: false}}
       - {wait: 500}
-      - {click: {role: button, name: Memory Together}}
+      - {click: {role: button, name: 一起记忆}}
       - {wait: 900}
-      - {click: {role: button, name: Identity and social context, exact: false}}
+      - {click: {role: button, name: 身份与处境, exact: false}}
     expect:
       ui:
         - {role: region, name: 记忆正文，只读, contains: 白桦九号}

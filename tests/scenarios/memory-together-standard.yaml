@@ -78,12 +78,12 @@ steps:
       - {wait: 300}
       - {click: {role: menuitem, name: 设置, exact: false}}
       - {wait: 500}
-      - {click: {role: button, name: Memory Together}}
+      - {click: {role: button, name: 一起记忆}}
       - {wait: 900}
     expect:
       ui:
-        - {role: heading, name: Memory Together}
-        - {role: switch, name: 记忆总开关}
+        - {role: heading, name: 一起记忆}
+        - {role: switch, name: 长期记忆}
         - {role: tab, name: 当前记忆}
         - {role: tab, name: 历史快照}
         - {text: Learning piano; weekly lesson on Wednesday., exact: false}
@@ -94,32 +94,32 @@ steps:
       ui:
         - {role: heading, name: Interests and desires}
         - {text: 'Learning piano, with a weekly lesson on Wednesday.', exact: false}
-        - {text: 只读正文, exact: false}
-        - {role: button, name: 返回主题, exact: false}
+        - {text: 如何更正这份记忆？}
+        - {role: button, name: 返回当前记忆, exact: false}
   - do:
-      - {click: {role: button, name: 返回主题, exact: false}}
+      - {click: {role: button, name: 返回当前记忆, exact: false}}
       - {wait: 300}
-      - {click: {role: switch, name: 记忆总开关}}
+      - {click: {role: switch, name: 长期记忆}}
       - {wait: 700}
     expect:
       ui:
-        - {text: 已关闭长期记忆。已有记忆和快照会保留，正在执行的操作可能继续完成。, exact: false}
+        - {text: 已有记忆和快照会保留，正在进行的操作可能继续。, exact: false}
   - do:
       - {click: {role: button, name: Interests and desires, exact: false}}
       - {wait: 700}
     expect:
       ui:
         - {text: 'Learning piano, with a weekly lesson on Wednesday.', exact: false}
-        - {text: 只读正文, exact: false}
-        - {role: button, name: 返回主题, exact: false}
+        - {text: 如何更正这份记忆？}
+        - {role: button, name: 返回当前记忆, exact: false}
   - do:
-      - {click: {role: button, name: 返回主题, exact: false}}
+      - {click: {role: button, name: 返回当前记忆, exact: false}}
       - {wait: 300}
-      - {click: {role: switch, name: 记忆总开关}}
+      - {click: {role: switch, name: 长期记忆}}
       - {wait: 700}
     expect:
       ui:
-        - {text: 已关闭长期记忆。已有记忆和快照会保留，正在执行的操作可能继续完成。, exact: false, state: hidden}
+        - {text: 已有记忆和快照会保留，正在进行的操作可能继续。, exact: false, state: hidden}
         - {role: button, name: Interests and desires, exact: false}
   - do:
       - {click: {role: button, name: 清空全部记忆}}
@@ -127,22 +127,22 @@ steps:
     expect:
       ui:
         - {role: checkbox, name: 我了解此操作无法撤销}
-        - {role: button, name: 取消}
-        - {role: button, name: 确认清空, disabled: true}
+        - {role: button, name: 取消, focused: true}
+        - {role: button, name: 永久清空, disabled: true}
   - do:
       - {press: Escape}
       - {wait: 300}
     expect:
       ui:
         - {role: checkbox, name: 我了解此操作无法撤销, state: hidden}
-        - {role: button, name: 确认清空, state: hidden}
+        - {role: button, name: 永久清空, state: hidden}
         - {text: Learning piano; weekly lesson on Wednesday., exact: false}
   - do:
       - {click: {role: button, name: 清空全部记忆}}
       - {wait: 200}
       - {click: {role: checkbox, name: 我了解此操作无法撤销}}
       - {wait: 200}
-      - {click: {role: button, name: 确认清空}}
+      - {click: {role: button, name: 永久清空}}
       - {wait: 800}
     expect:
       cleared: true
