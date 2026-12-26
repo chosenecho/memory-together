@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import {
   existsSync,
   lstatSync,
+  realpathSync,
+  rmdirSync,
+  unlinkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -88,6 +91,11 @@ function activeDiskFiles(store) {
   }
   walk(store.root, '')
   return files
+}
+
+function removeDirectoryLink(link) {
+  if (process.platform === 'win32') rmdirSync(link)
+  else unlinkSync(link)
 }
 
 function tryLink(target, link, kind) {
@@ -1473,8 +1481,9 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
     t.skip(`directory links are not available on this host: ${linkError}`)
     return
   }
-  const stat = lstatSync(link)
-  assert.equal(stat.isSymbolicLink(), true)
+  // Check the fixture independently of lstat, which can report a Windows
+  // junction as its target on the Node release bundled with DSH alpha.2.
+  assert.equal(realpathSync.native(link), realpathSync.native(outside))
   const dirent = readdirSync(store.root, { withFileTypes: true }).find(entry => entry.name === 'escape')
   assert.ok(dirent)
   assert.equal(dirent.isSymbolicLink(), true)
@@ -1534,7 +1543,7 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
   assert.deepEqual(journalEntries(store), [])
 
   // Once the link is removed the store works normally again.
-  rmSync(link, { recursive: true, force: true })
+  removeDirectoryLink(link)
   assert.equal(store.readActive('notes/a.md').content, 'active piano notes')
   okWrite(store, [{ action: 'create', path: 'after-link.md', content: 'works' }])
   assert.equal(store.readActive('after-link.md').content, 'works')
@@ -1548,7 +1557,7 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
     assert.equal(nestedWrite.ok, false)
     assertLinkRejected(nestedWrite)
     assert.equal(existsSync(path.join(outside, 'pwn.md')), false)
-    rmSync(nestedLink, { recursive: true, force: true })
+    removeDirectoryLink(nestedLink)
   }
 
   // A junction whose own name ends with .md is also treated as a link, not content.
@@ -1561,7 +1570,7 @@ test('junctions and symbolic links are rejected, never followed, and never leak 
     assert.deepEqual(store.recall({ query: 'OUTSIDE_SECRET_PHRASE' }).results, [])
     assertLinkRejected(store.write({ operations: [{ action: 'replace', path: 'linked.md', content: 'x' }] }))
     assertLinkRejected(store.write({ operations: [{ action: 'create', path: 'fine.md', content: 'fine' }] }))
-    rmSync(mdLink, { recursive: true, force: true })
+    removeDirectoryLink(mdLink)
     okWrite(store, [{ action: 'create', path: 'fine.md', content: 'fine' }])
     assert.equal(store.readActive('fine.md').content, 'fine')
   } else {
@@ -1599,6 +1608,29 @@ test('file symlink cannot be read, indexed, captured or overwritten', t => {
     t.skip(`file symlinks unavailable on this host: ${fileLinkError}`)
   }
   assert.equal(memoryFilesDirectory(env), store.root)
+})
+
+test('a linked memory root cannot be used to seed, read or clear another directory', t => {
+  const { base, store } = fresh(t)
+  mkdirSync(store.dataDir, { recursive: true })
+  const outside = path.join(base, 'outside-root')
+  mkdirSync(outside)
+  writeFileSync(path.join(outside, 'notes.md'), 'untouched')
+  const error = tryLink(outside, store.root, process.platform === 'win32' ? 'junction' : 'dir')
+  assert.equal(error, null)
+  try {
+    assert.throws(() => store.ensure(), { code: 'invalid_path' })
+    assert.equal(store.readActive('notes.md').ok, false)
+    assert.equal(store.clearAll().ok, true)
+    assert.notEqual(realpathSync.native(store.root), realpathSync.native(outside))
+    assert.equal(store.readActive('notes.md').ok, false)
+    assert.deepEqual(readdirSync(outside), ['notes.md'])
+    assert.equal(readFileSync(path.join(outside, 'notes.md'), 'utf8'), 'untouched')
+  } finally {
+    const root = readdirSync(store.dataDir, { withFileTypes: true })
+      .find(entry => entry.name === path.basename(store.root))
+    if (root?.isSymbolicLink()) removeDirectoryLink(store.root)
+  }
 })
 
 test('clearAll removes a junction itself without deleting the outside target', (t) => {
