@@ -28,6 +28,8 @@ AI 可能换一种说法记录偏好，也可能没有写入。搜索无结果�
 
 正式版参考 · [复制安装源地址](https://chosenecho.github.io/try-together-index/) · [让 AI 用命令行安装](https://github.com/ChosenEcho/try-together/blob/main/document/install-ai.md)
 
+`https://chosenecho.github.io/try-together-index/index.json`
+
 `dsh-memory-together` 0.5.0 仅适用于 **DeepSeek Harness Web `0.4.0-rc.1`**，需要 Node.js 24 或更高版本。本指南以 Web 配置为例。
 
 1. **升级前备份。** 确认当前 profile 和 `$DSH_HOME`（默认 `~/.dsh`）。等写入结束，退出 Harness，把 profile 和整个 `$DSH_HOME/memory-together/` 复制到受保护的位置。升级无需清空记忆。
