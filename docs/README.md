@@ -13,9 +13,3 @@
 | 判断本次修改能否交付 | 按[测试规范](testing.md)运行 `npm run regression`，检查未通过项、跳过原因与[基线](../tests/regression/baseline.json)差异。 |
 
 源码仓保留完整资料。安装包内的设计文档只包含需求、架构、界面与测试规范，实际清单见 [package.json](../package.json)。
-
-## 历史资料
-
-- [最初的产品设计](product-design.md)、[内部契约](architecture-contract.md)和[分阶段实现方案](implementation-plan.md)记录早期取舍。
-- [开发计划](development-plan.md)保留当时的任务和验收安排。[第五阶段验收](acceptance-phase5.md)针对 0.1.0。
-- [自主维护摘要草案](flexible-summaries-draft.md)记录 0.3.0 的设计过程。当前规则见上方需求和架构。

@@ -1,6 +1,6 @@
 # AI 开发约定
 
-从[文档导航](docs/README.md)定位需求和实现。以[产品需求](docs/PRD.md)、[架构设计](docs/architecture.md)、[界面规范](docs/ui-design.md)和[测试规范](docs/testing.md)为准。阶段计划和旧验收记录只用于追溯。
+从[文档导航](docs/README.md)定位需求和实现。以[产品需求](docs/PRD.md)、[架构设计](docs/architecture.md)、[界面规范](docs/ui-design.md)和[测试规范](docs/testing.md)为准。
 
 - 只完成用户要求及其必要配套修改，不扩大长期记忆插件的职责或功能范围。
 - AI 使用 DSH 原生文件工具维护记忆，不注册专用记忆工具。提示词使用精简英文，程序不替代模型判断应记住什么。
