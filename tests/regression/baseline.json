@@ -222,7 +222,7 @@
   },
   "testSources": {
     "client.test.mjs": "60f47992d4b8e5fade3379e12f474659d7184c0f17ea4377b3b391bbe75abc33",
-    "integration.test.mjs": "42af286a000cb658e165dd84b41d32a089b44f2382a9fba84fd48c009ac2dafb",
+    "integration.test.mjs": "d451e854a39a1d973be5acb0fd2478fbbaa55258dc7f3b6c5d03b97e4ccdaaaa",
     "memory-store.test.mjs": "cf5f77d316ffd27492d183965cffbe477d1fe8f35dcc1368a968ab50063062f6",
     "product-regression.test.mjs": "257f543281d420d63245f5672f330524c94da4b83fa86a5236549686ff5a82a9",
     "regression.test.mjs": "53ed246de5becdad058e59a4d808c7ad48fcc7a7e7dbf6d30b2e5d4d42d2a5a0",
