@@ -34,32 +34,9 @@
 - L3 可将候选包装入隔离 DSH，核对设置页、原生文件工具、权限、记忆持久化、快照恢复与清空。确认停用后停止注入，卸载保留用户数据。
 - L4 可在已有授权和预算内选做 MT-01 至 MT-06，记录实际用量、结果和证据。模拟结果不能代替真实模型观察。
 
-## 历史记录 · 仅适用于 0.1.0 的安装、升级与回滚
-
-### 安装
-
-- 先禁用或卸载旧插件 `dsh-explore-together`（例如 `dsh plugin --profile web remove dsh-explore-together`），并备份 Harness profile；不要同时启用两个记忆插件。
-- 在 DeepSeek Harness Web profile 中运行 `dsh plugin --profile web add github:ChosenEcho/memory-together`。
-- 完整重启 Harness。首次启用自动在 `$DSH_HOME/memory-together/` 创建九类空主题与索引，默认开启，没有首次建档或选择档案流程。
-- 卸载新插件：`dsh plugin --profile web remove dsh-memory-together`。默认保留 `$DSH_HOME/memory-together/`；需要删除数据时由用户在设置页清空全部记忆，或卸载后由用户自行删除该目录。
-
-### 回滚
-
-- 0.1.0 是全新插件的第一个版本，没有更早的新版本可回滚。需要回到旧插件时：先卸载或禁用 `dsh-memory-together`，再按旧插件自己的安装说明重新安装并启用 `dsh-explore-together`；两个插件不要同时启用。
-- 回滚不会把 0.1.0 写入的新记忆迁移成旧插件可读的数据，旧插件也不会读取 `$DSH_HOME/memory-together/`。新数据目录默认原样保留；如需保留，请先备份整个 `$DSH_HOME/memory-together/`，确认不再需要后再由用户手动删除。
-- 旧插件原有的数据不受本次安装、卸载或回滚影响；在旧插件重新启用后按其自身版本能力使用，Memory Together 不负责迁移或转换它。
-- 快照按分级规则保留，可在设置页恢复单个文件或整个记忆库。清空全部记忆会同时删除当前内容和全部快照，无法恢复。升级、重装或回滚前仍应按需备份 `$DSH_HOME/memory-together/` 与 Harness profile。
-
-## 0.1.0 旧数据边界
-
-- Memory Together 只读写 `$DSH_HOME/memory-together/`（`$DSH_HOME` 默认 `~/.dsh`）；不扫描、不读取、不写入、不转换、不删除旧 `dsh-explore-together` 的数据目录、数据库或其中内容，不提供迁移入口或迁移工具。
-- 安装说明要求先禁用或卸载旧插件；旧数据不迁移、不读取、不删除，原样留在磁盘上。两个插件不要同时启用，避免同时向同一批预设注入记忆能力。
-- 新插件首次启用即空记忆（九类空主题），不会从旧数据生成内容；旧工具、旧路由、旧请求头、旧上下文名与旧档案 / 证据模型不保留、不提供别名。
-- 卸载新插件默认保留新数据目录；清空新数据只能由用户在设置页主动操作，或卸载后由用户自行删除 `$DSH_HOME/memory-together/`。
-
 ## 0.4.1 发版后
 
-- 核对公开仓库页面、tag、归档内容与 README 安装说明；确认 `docs/implementation-plan.md`、`docs/architecture-contract.md` 等内部稿没有进入发布包。
+- 核对公开仓库页面、tag、归档内容与 README 安装说明；对照 `package.json` 确认包内文档只包含公开的使用说明和现行规范。
 - 核对插件索引中的包名、版本及来源提交与标签一致，等待公开索引同步后再宣告索引可用。
 - 自选 L3 在全新的隔离 profile 中按 README 流程从公开来源重新安装一次，确认首次启用仍为空记忆，设置页与工具清单符合预期。
 - 归档本版本的验证记录、发布说明中的限制与未验证项。
