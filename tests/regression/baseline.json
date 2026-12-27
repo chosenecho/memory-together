@@ -228,7 +228,7 @@
     "client.test.mjs": "60f47992d4b8e5fade3379e12f474659d7184c0f17ea4377b3b391bbe75abc33",
     "integration.test.mjs": "c257c4727572e528ccfd4630c888f8b602293e3866f66cf400143179ae99de58",
     "memory-store.test.mjs": "e3ee87f2e727bdd760abb43cd415ca7d3db63720b1d906fbd159a1ada4101d0f",
-    "product-regression.test.mjs": "257f543281d420d63245f5672f330524c94da4b83fa86a5236549686ff5a82a9",
+    "product-regression.test.mjs": "1f0d7fdc8689c70856c96e6c7eade28659d6f3934f24d5a1f94c7e9918a09b28",
     "regression.test.mjs": "53ed246de5becdad058e59a4d808c7ad48fcc7a7e7dbf6d30b2e5d4d42d2a5a0",
     "runtime.test.mjs": "6d4706dddbc8f0686a39847b4e3543657f967e1ade782d1617b416dc36704029",
     "settings.test.mjs": "48054dfbd2141dddb1c50592e1f1791b053a5f43724fb9f2d5bfd506fb101a57",

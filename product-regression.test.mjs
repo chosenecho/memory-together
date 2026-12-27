@@ -340,6 +340,7 @@ test('MT-P07 disabled history follows archived links and retries the same single
   ui.click('恢复这份记忆')
   ui.language('en')
   assert.equal(ui.one('Modal').props.title, 'Restore this memory?')
+  assert.match(text(ui.one('Modal')), /Restore this file only.*Snapshot time: /)
   assert.ok(text(ui.one('Modal')).includes(stamp.toLocaleString('en', { dateStyle: 'long', timeStyle: 'medium' })))
   assert.match(text(ui.one('Modal')), /排班表.*Other memories will stay the same/)
   db.ops.writeFileAtomic = failWrite
@@ -427,7 +428,10 @@ test('MT-P09 disabled whole restore keeps the selected older snapshot through bu
   await ui.settle()
   ui.click('恢复全部记忆')
   ui.render()
-  assert.match(text(ui.one('Modal')), /全部主题和笔记.*之后新增的记忆会从当前库移除/)
+  assert.equal(ui.one('Button', '取消').props['data-modal-autofocus'], true)
+  const stamp = (await db.snapshots.list()).items.find(item => item.id === db.id).createdAt
+  assert.ok(text(ui.one('Modal')).includes(new Date(stamp).toLocaleString('zh', { dateStyle: 'long', timeStyle: 'medium' })))
+  assert.match(text(ui.one('Modal')), /全部主题和笔记.*快照时间.*之后的修改会被覆盖.*之后新增的记忆会从当前库移除/)
   ui.click('取消')
   ui.render()
   assert.deepEqual(restoreCalls(ui), [])
@@ -515,7 +519,7 @@ for (const enabled of [true, false]) {
     assert.equal(ui.one('Switch').props.checked, enabled)
     assert.deepEqual(memorySwitch(), { enabled })
     assert.equal(rows(ui).length, 9)
-    assert.ok(rows(ui).every(row => text(row).endsWith('No memories yet')))
+    assert.equal(ui.content().split('No memories yet').length, 2)
     assert.equal(ui.one('Button', 'Clear all memories').props.disabled, true)
     assert.deepEqual(db.inventory(), Object.fromEntries(rows(ui).map(row => [row.props['data-focus-key'].slice(4), ''])))
     assert.deepEqual((await db.snapshots.list()).items, [])
@@ -562,6 +566,23 @@ test('MT-P11 unknown switch, failed save and exact retry leave memories and hist
   assert.deepEqual(ui.calls.filter(call => ['on', 'off'].includes(call.action)), [{ action: 'off' }, { action: 'off' }])
   assert.doesNotMatch(ui.content(), /Could not save changes|Retry/)
   assert.deepEqual(memorySwitch(), { enabled: false })
+
+  fail = true
+  // Both the write and the subsequent state read fail.
+  setMemoryEnabled(true)
+  ui.tab('history')
+  await ui.settle()
+  await fs.writeFile(join(db.store.dataDir, 'state.json'), '{')
+  await ui.one('Switch').props.onChange(false)
+  await ui.settle()
+  assert.equal(ui.all('Switch').length, 0)
+  assert.match(ui.content(), /Could not read the memory setting/)
+  assert.ok(ui.keyed('snapshot:' + db.id))
+  setMemoryEnabled(true)
+  await ui.click('Retry')
+  await ui.settle()
+  assert.equal(ui.one('Switch').props.checked, true)
+  assert.equal(ui.calls.filter(call => call.action === 'off').length, 3)
   assert.deepEqual(db.inventory(), db.before)
   assert.equal((await db.snapshots.list()).items[0].id, db.id)
 })
@@ -772,6 +793,36 @@ test('MT-P17 plain Markdown restore survives fresh runtime and settings reads wi
 
 test('MT-P18 unknown occupancy and oversized summaries stay distinct from empty topics in settings', async t => {
   const db = await library(t)
+  let unavailable = 'space'
+  const page = await mount(async (url, options, body) => {
+    if (body.action === unavailable) throw Error('offline')
+    return db.send(url, options)
+  })
+  assert.match(page.content(), /无法读取当前记忆/)
+  assert.doesNotMatch(page.content(), /当前还没有记忆|暂无记忆/)
+  unavailable = null
+  const retry = page.click('重试')
+  page.render()
+  assert.match(page.content(), /正在读取当前记忆/)
+  await retry
+  await page.settle()
+  assert.equal(rows(page).length, 9)
+  assert.match(page.content(), /当前还没有记忆/)
+  assert.equal(page.all('Toast').length, 0)
+  unavailable = 'snapshot-list'
+  page.tab('history')
+  await page.settle()
+  assert.match(page.content(), /无法连接服务/)
+  assert.doesNotMatch(page.content(), /暂无历史快照/)
+  unavailable = null
+  const historyRetry = page.click('重试')
+  page.render()
+  assert.match(page.content(), /正在读取历史快照/)
+  await historyRetry
+  await page.settle()
+  assert.match(page.content(), /暂无历史快照/)
+  assert.equal(page.calls.at(-1).action, 'snapshot-list')
+
   const summary = '星'.repeat(3100) + '末尾线索'
   await db.put('material.md', '> ' + summary + '\n\n专属正文')
   await db.put('notes/unreadable.md', Buffer.from([255]))
