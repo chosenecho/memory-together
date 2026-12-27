@@ -2,7 +2,7 @@
 
 范围为 [PRD](PRD.md) 与 [设置界面](ui-design.md) 的工程断言。执行入口和分层见 [测试与验收](testing.md)。表中英文文件名省略 `.test.mjs`，括号内为可搜索的用例名片段。P01–P18 对应 [product-regression.test.mjs](../product-regression.test.mjs) 中的 `MT-Pxx`，同一编号按场景展开。
 
-新增用例用 Node.js 24 执行 `node --test product-regression.test.mjs`。[存储夹具](../tests/product/library.mjs) 使用临时库、真实设置路由、运行时、文件和快照，替代宿主事件、授权登记、文件锁与原子写接口。[页面夹具](../tests/product/page.mjs) 加载原始客户端，调用注册页的事件与副作用，检查组件参数、请求和回读结果。runtime 的 alpha.2 用例模拟 Fork、同轮压缩重试、卸载、异步销毁和后台任务转移，未运行真实宿主。以下是覆盖清单，每次执行结果以当次报告为准。
+新增用例用 Node.js 24 执行 `node --test product-regression.test.mjs`。[存储夹具](../tests/product/library.mjs) 使用临时库、真实设置路由、运行时、文件和快照，替代宿主事件、授权登记、文件锁与原子写接口。[页面夹具](../tests/product/page.mjs) 加载原始客户端，调用注册页的事件与副作用，检查组件参数、请求和回读结果。以下是覆盖清单，每次执行结果以当次报告为准。
 
 ## PRD
 
@@ -20,7 +20,7 @@
 | 章节 | 对应断言 |
 | --- | --- |
 | 页面与导航 | client（A V2）检查布局声明。P05、P07、P10、P12 验证列表和详情互换、逐层返回、跨标签保留搜索词、清空入口显隐、迟到读取不跳页。 |
-| 长期记忆开关 | settings（on/off persist）和 client（switch rechecks）核对持久化及响应丢失。P11 检查未知状态不显示关闭、提交防重、失败回读原值后按原目标重试、回读未知时只重读状态。P05、P07、P09、P10 在关闭时继续管理。 |
+| 长期记忆开关 | settings（on/off persist）和 client（switch rechecks）核对持久化及响应丢失。P11 检查未知状态不显示关闭、提交防重、失败只提示一次并按原目标重试。P05、P07、P09、P10 在关闭时继续管理。 |
 | 当前记忆 · 主题与摘要 | memory-store（settings projection）、client（explicit title）检查自定义标题与归属。P05、P06、P08、P18 检查九项顺序、多行引用、仅摘要、仅关联、未知、空白、缺失与不可读，修复后重读。 |
 | 当前记忆 · 搜索与键盘 | memory-store（recall search）检查检索和游标。P05、P06、P09、P12、P13 检查组词、去空白、方向键、Enter、Esc、命中标记、部分失败、过期响应、失效游标及历史内容不混入。 |
 | 当前记忆 · 阅读与返回 | client（rendering strips、all local linked）检查图片和链接处理。P05、P08、P17、P18 检查标题摘要不重复、只读正文、帮助默认收起、关联笔记、回退目标和滚动值，读后核对原文。 |
@@ -28,7 +28,7 @@
 | 恢复与清空 · 确认内容 | client（unacknowledged）、settings（snapshot actions）检查未确认和非法范围。P07–P10、P15 核对时间、同名路径、空白后果、整库范围、取消、重新勾选与防重复提交。 |
 | 恢复与清空 · 执行结果 | integration（real SnapshotStore）核对路由返回。P07–P10、P14 验证忙碌、备份失败和损坏时无误报或误写，重试保留对象，成功后回读当前详情或列表、提示、历史和开关。 |
 | 宿主组件、视觉与国际化 | client（组件复用、locale registry）检查组件、词典参数、入口及卸载。P05、P07、P10、P11、P15 在原页面切换中英文，核对用户标题、内容、搜索词、风险提示、操作对象和错误。 |
-| 交互复验 | 首次与开关 P05/P11，搜索与返回 P05/P12/P13，列表失败、重试中与空库 P18，局部异常 P06/P14/P18，快照与恢复 P07–P09/P15/P17，永久清空 P10。宿主适配仍需实机检查。 |
+| 交互复验 | 首次与开关 P05/P11，搜索与返回 P05/P12/P13，局部异常 P06/P14/P18，快照与恢复 P07–P09/P15/P17，永久清空 P10。宿主适配仍需实机检查。 |
 
 ## 未覆盖的环境行为
 

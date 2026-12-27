@@ -13,7 +13,7 @@
 | --- | --- |
 | 仓库 | `memory-together`（全新仓库，不沿用旧插件仓库） |
 | npm 包 | `dsh-memory-together@0.4.1`，MIT，版权人 ChosenEcho |
-| 运行环境 | DeepSeek Harness Web `0.4.0-rc.1` 或 `0.4.0-alpha.2`，Node.js `>=24`（以 `package.json` 的 `engines` 为准） |
+| 运行环境 | DeepSeek Harness Web `0.4.0-rc.1`，Node.js `>=24`（以 `package.json` 的 `engines` 为准） |
 | 包导出 | `.` → `index.mjs`；`./runtime` → `runtime.mjs`；`./client` → `client.js`；`./package.json`；`./locale/en.json` 与 `./locale/zh.json` |
 | 补丁入口 | `dsh.bundle.patch` → `cordis.patch.yml`，只插入 `memory-together-settings` 与 `memory-together-runtime` 两个 Host 条目，不声明或覆盖 Agent 预设 |
 | 客户端 | `dsh.client`：`platform: "web"`、`immediately: true`、只声明设置页 UI 注入依赖；只注册设置页签，不注册对话入口或会话头部徽标 |

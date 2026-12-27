@@ -124,21 +124,9 @@ function describeRaw(raw) {
   return JSON.stringify(clipped)
 }
 
-// Node 24.22.3 on Windows can report a junction as an ordinary directory
-// through lstat. The parent's directory entry still identifies the link.
-// All callers need only the file type. Never descend if it cannot be verified.
-function lstatOrNull(target, entry) {
+function lstatOrNull(target) {
   try {
-    const stat = lstatSync(target)
-    if (process.platform !== 'win32' || !stat.isDirectory()) return stat
-    if (!entry) {
-      const name = path.basename(target).toLowerCase()
-      entry = readdirSync(path.dirname(target), { withFileTypes: true })
-        .find(item => item.name.toLowerCase() === name)
-    }
-    if (entry?.isSymbolicLink()) return entry
-    if (!entry?.isDirectory()) throw symlinkPathError(path.basename(target))
-    return stat
+    return lstatSync(target)
   } catch (error) {
     if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null
     throw error
@@ -159,8 +147,8 @@ function realPathInside(realParent, realChild) {
   return pathInside(realParent, realChild)
 }
 
-function removeTree(target, entry) {
-  const stat = lstatOrNull(target, entry)
+function removeTree(target) {
+  const stat = lstatOrNull(target)
   if (!stat) return false
   if (stat.isSymbolicLink()) {
     // Never follow a link: remove only the link itself. On Windows a directory
@@ -188,7 +176,7 @@ function removeTree(target, entry) {
       if (error && error.code === 'ENOENT') return true
       throw error
     }
-    for (const entry of entries) removeTree(path.join(target, entry.name), entry)
+    for (const entry of entries) removeTree(path.join(target, entry.name))
     try {
       rmdirSync(target)
     } catch (error) {
@@ -1269,7 +1257,7 @@ export class MemoryStore {
     const walk = (directory, relative) => {
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
         const rel = relative ? `${relative}/${entry.name}` : entry.name
-        const stat = lstatOrNull(path.join(directory, entry.name), entry)
+        const stat = lstatOrNull(path.join(directory, entry.name))
         if (!stat || entry.isSymbolicLink() || stat.isSymbolicLink()) throw symlinkPathError(rel)
         if (stat.isDirectory()) walk(path.join(directory, entry.name), rel)
         else if (!stat.isFile()) throw new MemoryError('invalid_path', `Memory path "${rel}" is not a regular file.`, { reason: 'unsafe_file', path: rel })
@@ -1358,7 +1346,7 @@ export class MemoryStore {
       const entryDir = path.join(this.journalRoot, entry.name)
       let entryStat
       try {
-        entryStat = lstatOrNull(entryDir, entry)
+        entryStat = lstatOrNull(entryDir)
       } catch (error) {
         throw new MemoryError('recovery_failed', `An interrupted memory update could not be inspected: ${error.message}`, { journal: entry.name })
       }
@@ -1520,7 +1508,7 @@ export class MemoryStore {
         const rel = relativeDir ? `${relativeDir}/${name}` : name
         const absolute = path.join(absoluteDir, name)
         let stat
-        try { stat = lstatOrNull(absolute, entry) } catch (error) {
+        try { stat = lstatOrNull(absolute) } catch (error) {
           if (strictLinks) throw error
           state.partial = true
           continue
@@ -1621,8 +1609,8 @@ export class MemoryStore {
         throw new MemoryError('invalid_path', `"${displayPath}" is not a regular file.`, { reason: 'not_a_file', path: displayPath })
       }
     }
-    const realRoot = realpathSync.native(this.root)
-    const realTarget = realpathSync.native(current)
+    const realRoot = realpathSync(this.root)
+    const realTarget = realpathSync(current)
     if (realTarget === realRoot || !realPathInside(realRoot, realTarget)) {
       throw new MemoryError('invalid_path', `Memory path "${displayPath}" resolves outside the memory directory.`, {
         reason: 'outside_memory',

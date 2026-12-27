@@ -52,12 +52,9 @@
   },
   "engines": {
     "node": ">=24",
-    "dsh": "0.4.0-alpha.2 || 0.4.0-rc.1"
+    "dsh": "0.4.0-rc.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-atomic-write": "0.4.0-alpha.2 || 0.4.0-rc.1"
-  },
-  "devDependencies": {
     "@deepseek-ai/dsh-atomic-write": "0.4.0-rc.1"
   },
   "license": "MIT",

@@ -1,7 +1,5 @@
 # 本仓宿主测试
 
-默认宿主为 `0.4.0-rc.1`。复验旧版时将 `TT_RUNTIME_DSH` 设为 `0.4.0-alpha.2`，分别记录两次结果。
-
 这些工具使用本仓源码、场景、测试资料和打包产物，在隔离的 DSH Web profile 与测试 `DSH_HOME` 中测试 Memory Together，不从其他仓库读取代码或场景。
 
 ```sh

@@ -50,10 +50,6 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   answer:["直接在对话里告诉 AI 哪些内容需要修改或忘记。","Tell AI in a conversation what to change or forget."],
   body:["记忆正文，只读","Memory content, read only"],
   back:["返回{source}","Back to {source}"],
-  loadingMemories:["正在读取当前记忆…","Loading memories…"],
-  loadingHistory:["正在读取历史快照…","Loading snapshots…"],
-  libraryFailed:["无法读取当前记忆。","Could not load memories."],
-  libraryEmpty:["当前还没有记忆","No memories yet"],
   loading:["正在读取…","Loading…"],
   retry:["重试","Retry"],
   today:["今天","Today"],
@@ -70,13 +66,10 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   restoreAll:["恢复全部记忆","Restore all memories"],
   fileTitle:["恢复这份记忆？","Restore this memory?"],
   allTitle:["恢复全部记忆？","Restore all memories?"],
-  oneFile:["仅恢复这个文件","Restore this file only"],
-  snapshotTime:["快照时间：{time}","Snapshot time: {time}"],
-  blankNoteImpact:["这份快照中的笔记为空。恢复后将清空这份笔记，其他文件不变。","This note is empty in the snapshot. Restoring it will clear the current note. Other files will stay the same."],
   allFiles:["全部主题和笔记","All topics and notes"],
-  fileImpact:["用快照中的版本替换当前文件，其他记忆不变。","Replace the current file with this version. Other memories will stay the same."],
+  fileImpact:["用快照替换这份记忆，其他记忆不变。","Replace this memory with the snapshot. Other memories will stay the same."],
   emptyImpact:["这份快照中的主题为空。恢复后将清除这个主题的当前正文，其他文件不变。","This topic is empty in the snapshot. Restoring it will clear its current content. Other files will stay the same."],
-  allImpact:["所有主题和笔记将回到这个时间点，之后的修改会被覆盖。之后新增的记忆会从当前库移除。","All topics and notes will return to this point in time. Later edits will be overwritten. Memories added later will be removed from your current library."],
+  allImpact:["所有记忆将回到这个时间点。之后新增的记忆会从当前库移除。","All memories will return to this point in time. Memories added later will be removed from your current library."],
   fileConfirm:["恢复","Restore"],
   allConfirm:["全部恢复","Restore all"],
   restored:["已恢复『{name}』","Restored “{name}”"],
@@ -120,7 +113,6 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   too_large:["请求内容过大。","The request is too large."],
   file_too_long:["文件过大，无法完整显示。","This file is too large to display."],
   total_too_long:["记忆总容量已超出上限。","Memory storage is full."],
-  invalid_root_file:["无法读取主题文件。","Could not read a topic file."],
   index_too_long:["记忆索引过长。","The memory index is too long."],
   request_failed:["操作没有完成，请稍后重试。","The operation failed. Try again later."],
  }
@@ -596,43 +588,19 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   const group=file=>(file.owners||[]).map(path=>byPath.get(path)).filter(Boolean).map(name).join(locale==='zh'?'、':', ')
   const matches=search?.query===query?search:null
   const clear=dialog?.kind==='clear',single=dialog?.kind==='file'
-  const emptyLibrary=roots.length===9&&!memory.partial&&!files.some(file=>file.issue||file.hasContent||file.description)
-  const empty=emptyLibrary&&!history?.error&&history?.items?.length===0
+  const empty=roots.length===9&&!memory.partial&&!files.some(file=>file.issue||file.hasContent||file.description)
+   &&!history?.error&&history?.items?.length===0
 
-  const historyRequest=useRef(0)
-  async function loadSpace() {
-   if(lock.current==='toggle')return
-   const id=++library.current
-   if(!roots.length)setSpace(null)
-   else if(space.stateError)setSpace(previous=>({...previous,readingState:true}))
-   try {
-    const value=await api('space',{presentation:true})
-    if(id!==library.current)return
-    setSpace(value)
-    setToggleError(previous=>!value.stateError&&value.enabled===previous?.next?null:previous)
-   } catch(error) {
-    if(id!==library.current)return
-    if(space?.stateError&&roots.length)setSpace(previous=>({...previous,readingState:false}))
-    else setSpace({error})
-   }
-  }
-  async function loadHistory() {
-   const id=++historyRequest.current
-   if(history?.error&&!history.items.length)setHistory(null)
-   try {
-    const value=await listSnapshots()
-    if(id===historyRequest.current)setHistory(value)
-   } catch(error) {
-    if(id===historyRequest.current)setHistory({items:[],error})
-   }
-  }
   function reload() {
-   loadSpace()
-   loadHistory()
+   const id=++library.current
+   api('space',{presentation:true}).then(value=>{if(id===library.current&&lock.current!=='toggle')setSpace(value)})
+    .catch(error=>{if(id===library.current&&lock.current!=='toggle')setSpace({error})})
+   listSnapshots().then(value=>{if(id===library.current)setHistory(value)})
+    .catch(error=>{if(id===library.current)setHistory({items:[],error})})
   }
   useEffect(()=>{
    reload()
-   return ()=>{library.current++;historyRequest.current++;opening.current++;request.current++}
+   return ()=>{library.current++;opening.current++;request.current++}
   },[])
 
   useEffect(()=>{
@@ -718,23 +686,16 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
 
   async function toggleMemory(next) {
    if(lock.current||!space)return
-   // A list refresh started before this write must not undo the verified result.
-   library.current++
    lock.current='toggle'
    setBusy('toggle')
    setToggleError(null)
    try {
     const result=await switchMemory(next)
-    if(result.stateError||result.enabled!==next)throw failure('bad_response')
-    setSpace(previous=>({...previous,enabled:result.enabled,stateError:false}))
+    setSpace(previous=>({...previous,enabled:result.enabled??next,stateError:false}))
    } catch {
     const actual=await api('space',{presentation:true}).catch(()=>null)
-    if(!actual||actual.stateError||typeof actual.enabled!=='boolean'){
-     setSpace(previous=>({...previous,stateError:true}))
-    } else {
-     setSpace(previous=>({...previous,enabled:actual.enabled,stateError:false}))
-     if(actual.enabled!==next)setToggleError({next})
-    }
+    if(actual&&!actual.stateError)setSpace(actual)
+    if(!actual||actual.stateError||actual.enabled!==next)setToggleError({next})
    } finally {lock.current=false;setBusy('')}
   }
 
@@ -827,10 +788,8 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
    const frame=requestAnimationFrame(()=>{
     const modal=document.activeElement.closest('[role=dialog]')
     if(!modal||!modal.querySelector('[data-modal-autofocus]'))return
-    if(clear){
-     modal.classList.add('mt-risk')
-     modal.lastElementChild?.querySelector('button')?.focus()
-    } else modal.querySelector('[data-modal-autofocus]')?.focus()
+    if(clear)modal.classList.add('mt-risk')
+    modal.lastElementChild?.querySelector('button')?.focus()
    })
    return ()=>cancelAnimationFrame(frame)
   },[dialog])
@@ -897,7 +856,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
      alert(t(file.issue==='missing'?'missing':'unreadable'),reload),
      h(Button,{size:'sm',onClick:()=>switchTab('history')},t('history')))))
    return row({key,icon,title,result,trail:hint||group(info),
-    subtitle:result?(file.snippet===title||!info.customTitle&&topic(file.path)&&file.snippet===file.name?'':file.snippet):snapshot?(info.issue?t('unreadable'):null):file.description||(!emptyLibrary&&!file.hasContent?t('empty'):null),
+    subtitle:result?(file.snippet===title||!info.customTitle&&topic(file.path)&&file.snippet===file.name?'':file.snippet):snapshot?(info.issue?t('unreadable'):null):file.description||(!file.hasContent?t('empty'):null),
     onClick:()=>openFile(file.path,key)})
   }
   const card=children=>h('div',{className:'mt-card'},children)
@@ -920,9 +879,9 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
     matches?.nextCursor&&h(Button,{onClick:()=>lookup(matches.nextCursor)},t('more')))
   }
   function historyList() {
-   if(!history)return status(t('loadingHistory'))
+   if(!history)return status(t('loading'))
    return h('div',null,
-    history.error&&alert(errorText(history.error,t),loadHistory),
+    history.error&&alert(errorText(history.error,t),reload),
     !history.error&&!history.items.length&&status(t('noHistory')),
     groupSnapshots(history.items,t,locale).map(day=>h('section',{key:day.key},
      h('h3',{className:'mt-group'},day.label),
@@ -934,16 +893,13 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
      })))))
   }
   function list() {
-   const libraryFailure=current&&!query&&space?.error
    const known=typeof space?.enabled==='boolean'&&!space.stateError
    return h('div',null,
     h('h2',{className:'mt-title'},t('title')),
     h('div',{className:'mt-toggle mt-card'},
      h('div',null,h('strong',null,t('toggle')),
-      libraryFailure?h('div',{className:'mt-muted'},t('unknown')):
-       space?.readingState?status(t('loading')):
-       !known&&space?alert(t('unknown'),loadSpace):
-       toggleError&&known?alert(t('saveFailed'),()=>toggleMemory(toggleError.next)):
+      toggleError?alert(t('saveFailed'),()=>toggleMemory(toggleError.next)):
+       !known&&space?alert(t('unknown'),reload):
        h('div',{className:'mt-muted',id:'mt-description',role:'status'},t(!space?'loading':busy==='toggle'?'saving':space.enabled?'on':'off'))),
      known&&h(Switch,{checked:space.enabled,label:t('toggle'),disabled:!!busy,
       describedBy:toggleError?undefined:'mt-description',onChange:toggleMemory})),
@@ -959,10 +915,8 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
        onChange:e=>update(e.target.value)}),
       input&&h(Button,{className:'mt-reset','aria-label':t('reset'),onClick:resetSearch},h(Icon,{name:'close',size:15})))),
     h('div',{role:'tabpanel',id:'mt-panel-'+tab,'aria-labelledby':'mt-tab-'+tab},
-     !current?historyList():query?searchResults():!space?status(t('loadingMemories')):
-     !roots.length?alert([t('libraryFailed'),space.error?errorText(space.error,t):
-      space.memoryError&&errorText({code:space.memoryError},t)].filter(Boolean).join(' '),loadSpace):
-     h('div',null,emptyLibrary&&status(t('libraryEmpty')),card(roots.map(file=>fileRow(file))))),
+     !current?historyList():query?searchResults():!space?status(t('loading')):
+     memory?card(roots.map(file=>fileRow(file))):space.error?null:alert(t('unreadable'),reload)),
     (!current||!input)&&h(Button,{className:'mt-clear',disabled:!!busy||empty,onClick:()=>ask('clear'),
      icon:h(Icon,{name:'trash',size:16})},t('clear')))
   }
@@ -998,7 +952,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
       return row({key,title:link.label,icon:'file',onClick:()=>openFile(link.path,key)})
      }))),
     snapshot?h(Button,{className:'mt-action',variant:'outline',disabled:!!busy,
-     onClick:()=>ask('file',info,blank)},t('restoreFile')):
+     onClick:()=>ask('file',info,blank&&!!topic(path))},t('restoreFile')):
      !emptyFile&&h('details',null,h('summary',null,t('help')),h('p',null,t('answer'))))
   }
   function reader() {
@@ -1027,12 +981,9 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
      h(Button,{variant:'outline','data-modal-autofocus':true,onClick:cancel,disabled:!!busy},t('cancel')),
      h(Button,{variant:'primary',onClick:confirm,disabled:!!busy},t(busy?'saving':problem?'retry':single?'fileConfirm':'allConfirm')))},
     dialog&&!clear&&h('div',null,
-     h('div',{className:'mt-facts'},
-      h('strong',null,t(single?'oneFile':'allFiles')),
-      single&&h('div',null,name(dialog.file)),
-      single&&caption(dialog.file)&&h('div',null,caption(dialog.file)),
-      h('div',null,t('snapshotTime',{time:time(dialog.snapshot.createdAt)}))),
-     t(!single?'allImpact':!dialog.blank?'fileImpact':topic(dialog.file.path)?'emptyImpact':'blankNoteImpact'),
+     h('div',{className:'mt-facts'},h('strong',null,single?name(dialog.file):t('allFiles')),
+      single&&caption(dialog.file)&&h('div',null,caption(dialog.file)),h('div',null,time(dialog.snapshot.createdAt))),
+     t(single?dialog.blank?'emptyImpact':'fileImpact':'allImpact'),
      problem&&alert(errorText(problem,t)))),
    toast&&h(Toast,{text:t(toast.key,toast.file?{name:name(toast.file)}:{}),tone:'success',onDone:()=>setToast(null)}))
  }
