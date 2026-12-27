@@ -1,18 +1,18 @@
 # Memory Together 发布清单
 
-按本仓[产品需求](docs/PRD.md)和[测试与验收](docs/testing.md)核对候选版本。本次候选为 `dsh-memory-together@0.4.0`，标签 `v0.4.0`。见[变更记录](CHANGELOG.md)和[安装与升级](README.md#安装与升级到-040)。
+按本仓[产品需求](docs/PRD.md)和[测试与验收](docs/testing.md)核对候选版本。本次候选为 `dsh-memory-together@0.4.1`，标签 `v0.4.1`。见[变更记录](CHANGELOG.md)和[安装与升级](README.md#安装与升级)。
 
-## 0.4.0 安装与回滚
+## 0.4.1 安装与回滚
 
 - 按 README 选择索引或指定标签。先停用旧 Explore，不读写或迁移其数据。升级前停止写入，退出宿主并备份 profile 与整个 `$DSH_HOME/memory-together/`。升级后核对开关、当前主题、关联笔记和历史快照。不要清空或删除数据目录。
-- 如需退回 0.3.2，先停止宿主，另外备份当前状态。移除插件后用 `dsh plugin --profile web add github:ChosenEcho/memory-together#v0.3.2` 装回原版，重启核对。回退程序不会自动回退数据。必要时在宿主停止时保留现有目录副本，再从升级前备份恢复，单独处理升级后新增的内容。
+- 如需退回 0.4.0，先停止宿主，另外备份当前状态。移除插件后用 `dsh plugin --profile web add github:ChosenEcho/memory-together#v0.4.0` 装回原版，重启核对。回退程序不会自动回退数据。必要时在宿主停止时保留现有目录副本，再从升级前备份恢复，单独处理升级后新增的内容。
 
 ## 包与环境基线
 
-| 项目 | 0.4.0 基线 |
+| 项目 | 0.4.1 基线 |
 | --- | --- |
 | 仓库 | `memory-together`（全新仓库，不沿用旧插件仓库） |
-| npm 包 | `dsh-memory-together@0.4.0`，MIT，版权人 ChosenEcho |
+| npm 包 | `dsh-memory-together@0.4.1`，MIT，版权人 ChosenEcho |
 | 运行环境 | DeepSeek Harness Web `>=0.3.0-rc.1 <=0.3.0-rc.5`，Node.js `>=24`（以 `package.json` 的 `engines` 为准） |
 | 包导出 | `.` → `index.mjs`；`./runtime` → `runtime.mjs`；`./client` → `client.js`；`./package.json`；`./locale/en.json` 与 `./locale/zh.json` |
 | 补丁入口 | `dsh.bundle.patch` → `cordis.patch.yml`，只插入 `memory-together-settings` 与 `memory-together-runtime` 两个 Host 条目，不声明或覆盖 Agent 预设 |
@@ -57,7 +57,7 @@
 - 新插件首次启用即空记忆（九类空主题），不会从旧数据生成内容；旧工具、旧路由、旧请求头、旧上下文名与旧档案 / 证据模型不保留、不提供别名。
 - 卸载新插件默认保留新数据目录；清空新数据只能由用户在设置页主动操作，或卸载后由用户自行删除 `$DSH_HOME/memory-together/`。
 
-## 0.4.0 发版后
+## 0.4.1 发版后
 
 - 核对公开仓库页面、tag、归档内容与 README 安装说明；确认 `docs/implementation-plan.md`、`docs/architecture-contract.md` 等内部稿没有进入发布包。
 - 核对插件索引中的包名、版本及来源提交与标签一致，等待公开索引同步后再宣告索引可用。
