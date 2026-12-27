@@ -1,6 +1,6 @@
 # 一起记忆 · 文档导航
 
-**DSH 0.4 草案**　新用户首次使用记忆 · [需求与待办](PRD.md#dsh-04-需求草案) · [架构评估](architecture.md#dsh-04-架构草案)。不计入一期验收。
+**DSH 0.4.0-alpha.2**　开关回读、快照恢复与冷启动 · [需求与待办](PRD.md#dsh-04-适配与待办) · [适配设计](architecture.md#dsh-04-适配设计) · [专项验收](testing.md#dsh-04-专项验收)
 
 [安装与使用](../README.md) · [开发约定](../AGENTS.md) · [发布清单](../RELEASING.md)
 
