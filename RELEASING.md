@@ -1,11 +1,11 @@
 # Memory Together 发布清单
 
-按本仓[产品需求](docs/PRD.md)和[测试与验收](docs/testing.md)核对候选版本。本次候选为 `dsh-memory-together@0.4.1`，标签 `v0.4.1`。见[变更记录](CHANGELOG.md)和[安装与升级](README.md#安装与升级)。
+按本仓[产品需求](docs/PRD.md)和[测试与验收](docs/testing.md)核对候选版本。alpha 分支保留 `dsh-memory-together@0.4.1`，验收使用本地打包产物。见[变更记录](CHANGELOG.md)和[安装与升级](README.md#安装与升级)。
 
 ## 0.4.1 安装与回滚
 
-- 按 README 选择索引或指定标签。先停用旧 Explore，不读写或迁移其数据。升级前停止写入，退出宿主并备份 profile 与整个 `$DSH_HOME/memory-together/`。升级后核对开关、当前主题、关联笔记和历史快照。不要清空或删除数据目录。
-- 如需退回 0.4.0，先停止宿主，另外备份当前状态。移除插件后用 `dsh plugin --profile web add github:ChosenEcho/memory-together#v0.4.0` 装回原版，重启核对。回退程序不会自动回退数据。必要时在宿主停止时保留现有目录副本，再从升级前备份恢复，单独处理升级后新增的内容。
+- 按 README 安装本分支生成的 tgz。先停用旧 Explore，不读写或迁移其数据。升级前停止写入，退出宿主并备份 profile 与整个 `$DSH_HOME/memory-together/`。升级后核对开关、当前主题、关联笔记和历史快照。不要清空或删除数据目录。
+- 如需退回 0.4.0，先停止宿主，另外备份当前状态。移除插件并恢复与旧包兼容的宿主后用 `dsh plugin --profile web add github:ChosenEcho/memory-together#v0.4.0` 装回原版，重启核对。回退程序不会自动回退数据。必要时在宿主停止时保留现有目录副本，再从升级前备份恢复，单独处理升级后新增的内容。
 
 ## 包与环境基线
 
@@ -13,7 +13,7 @@
 | --- | --- |
 | 仓库 | `memory-together`（全新仓库，不沿用旧插件仓库） |
 | npm 包 | `dsh-memory-together@0.4.1`，MIT，版权人 ChosenEcho |
-| 运行环境 | DeepSeek Harness Web `>=0.3.0-rc.1 <=0.3.0-rc.5`，Node.js `>=24`（以 `package.json` 的 `engines` 为准） |
+| 运行环境 | DeepSeek Harness Web `0.4.0-rc.1`，Node.js `>=24`（以 `package.json` 的 `engines` 为准） |
 | 包导出 | `.` → `index.mjs`；`./runtime` → `runtime.mjs`；`./client` → `client.js`；`./package.json`；`./locale/en.json` 与 `./locale/zh.json` |
 | 补丁入口 | `dsh.bundle.patch` → `cordis.patch.yml`，只插入 `memory-together-settings` 与 `memory-together-runtime` 两个 Host 条目，不声明或覆盖 Agent 预设 |
 | 客户端 | `dsh.client`：`platform: "web"`、`immediately: true`、只声明设置页 UI 注入依赖；只注册设置页签，不注册对话入口或会话头部徽标 |
