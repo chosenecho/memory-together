@@ -128,4 +128,4 @@ AI 可能换一种说法记录偏好，也可能没有写入。搜索无结果�
 
 本仓无需构建。`npm run check` 检查清单，`npm test` 运行模块与集成测试。按测试规范配置 Python 后运行 `npm run regression`，核对[覆盖清单](https://github.com/ChosenEcho/memory-together/blob/main/docs/coverage.md)与[发布清单](https://github.com/ChosenEcho/memory-together/blob/main/RELEASING.md)。脚本回放不能证明真实模型会自主维护记忆。
 
-[MIT 许可证](LICENSE)
+[MITNC-1.1（No Capture）](LICENSE)

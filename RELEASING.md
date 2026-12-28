@@ -3,7 +3,7 @@
 ## 核对候选版本
 
 - [ ] 对照[产品需求](docs/PRD.md)、[架构设计](docs/architecture.md)和实际差异，核对本次修复、兼容性、数据影响和已知限制。
-- [ ] 以 [package.json](package.json) 为准，核对包名 `dsh-memory-together`、[MIT 许可和版权声明](LICENSE)、Node.js 要求、DSH 精确版本及对等依赖。包版本须为稳定的三段数字版本，与[更新记录](CHANGELOG.md)首个版本标题和[安装说明](README.md#安装与升级)一致。
+- [ ] 以 [package.json](package.json) 为准，核对包名 `dsh-memory-together`、[MITNC-1.1 许可和版权声明](LICENSE)、Node.js 要求、DSH 精确版本及对等依赖。包版本须为稳定的三段数字版本，与[更新记录](CHANGELOG.md)首个版本标题和[安装说明](README.md#安装与升级)一致。
 - [ ] 核对设置、运行时、客户端和语言资源的导出。补丁只插入设置与运行时两个 Host 条目，不覆盖 Agent 预设。Web 客户端只在设置页注册入口，不增加对话入口或徽标。记忆操作沿用 DSH 原生文件工具。
 
 ## 验证同一份制品

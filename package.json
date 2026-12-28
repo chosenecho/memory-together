@@ -75,7 +75,7 @@
   "peerDependencies": {
     "@deepseek-ai/dsh-atomic-write": "0.4.0-rc.1"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": "github:ChosenEcho/memory-together",
   "homepage": "https://github.com/ChosenEcho/memory-together"
 }
