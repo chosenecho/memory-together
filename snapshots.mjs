@@ -72,7 +72,7 @@ export class SnapshotStore {
   async ops() { return this.fileOps || nativeOps() }
   async ensure(o) { await o.mkdir(path.join(this.dir, 'files'), { recursive: true }); await o.mkdir(path.join(this.dir, 'manifests'), { recursive: true }) }
   async atomic(o, target, content) { await o.mkdir(path.dirname(target), { recursive: true }); return o.writeFileAtomic(target, content, { mode: 0o600 }) }
-  async names(o) { try { return (await o.readdir(path.join(this.dir, 'manifests'))).filter(n => n.endsWith('.json')).sort((a,b) => parseInt(a,10) - parseInt(b,10) || a.localeCompare(b)) } catch (e) { if (e.code === 'ENOENT') return []; throw e } }
+  async names(o) { try { return (await o.readdir(path.join(this.dir, 'manifests'))).filter(n => n.endsWith('.json')).sort((a,b) => parseInt(a,10) - parseInt(b,10) || a.localeCompare(b,'en')) } catch (e) { if (e.code === 'ENOENT') return []; throw e } }
   async manifest(o, name) {
     const id = name.replace(/\.json$/, '')
     const missing = () => Object.assign(new Error('snapshot not found'), { code: 'snapshot_not_found' })

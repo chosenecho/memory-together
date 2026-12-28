@@ -28,7 +28,7 @@ AI 可能换一种说法记录偏好，也可能没有写入。搜索无结果�
 
 [让 AI 安装](https://github.com/ChosenEcho/try-together/blob/main/document/install-ai.md)
 
-`dsh-memory-together` 0.5.1 仅适用于 **DeepSeek Harness Web `0.4.0-rc.1`**，需要 Node.js 24 或更高版本。本指南以 Web 配置为例。
+`dsh-memory-together` 0.6.0 仅适用于 **DeepSeek Harness Web `0.4.0-rc.1`**，需要 Node.js 24 或更高版本。本指南以 Web 配置为例。
 
 1. **升级前备份。** 确认当前 profile 和 `$DSH_HOME`（默认 `~/.dsh`）。等写入结束，退出 Harness，把 profile 和整个 `$DSH_HOME/memory-together/` 复制到受保护的位置。升级无需清空记忆。
 2. **从 Explore 切换时先停用旧插件** `dsh-explore-together`，不要同时启用两者。一起记忆不会读取、迁移或删除 Explore 数据。需要沿用的偏好可在新对话里重新告诉 AI。

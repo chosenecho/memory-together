@@ -193,6 +193,12 @@ test('MT-P05 bilingual topic names, composition, keyboard drill-down and return 
   assert.equal(text(ui.keyed('row:ability.md')), '知识与能力仅有摘要')
   assert.equal(text(ui.keyed('row:values.md')), '价值观与信念')
   assert.equal(text(ui.keyed('row:history.md')), '个人经历暂无记忆')
+  for(const [lang,topic] of Object.entries({ja:'生活環境',fr:'Conditions de vie',es:'Condiciones de vida',de:'Lebensumstände',ru:'Условия жизни',pt:'Condições de vida'})){
+    ui.language(lang)
+    assert.equal(names()[0],topic)
+    assert.equal(names()[2],'Identity and social context')
+    assert.deepEqual(db.inventory(),before)
+  }
   ui.language('en')
   assert.deepEqual(names(), ['Living conditions', 'Relationships', 'Identity and social context', 'Personal history',
     'Knowledge and skills', 'Interests and aspirations', 'Values and beliefs', 'Activities and work', 'Future possibilities'])
@@ -258,6 +264,28 @@ test('MT-P05 bilingual topic names, composition, keyboard drill-down and return 
   assert.equal(rows(ui).length, 9)
   assert.deepEqual(db.inventory(), before)
   assert.ok(ui.calls.every(call => ['file-read', 'search', 'snapshot-list', 'space'].includes(call.action)))
+})
+
+test('settings search uses visible topic names while recall retains its index',async t=>{
+  const db=await library(t)
+  const query='Material living conditions'
+  assert.ok(db.store.recall({query}).results.some(r=>r.path==='material.md'))
+  const ui=await mount(db.send)
+  ui.language('ja')
+  ui.input(query)
+  await ui.settle()
+  assert.equal(rows(ui).length,0)
+  ui.input('生活環境')
+  await ui.settle()
+  assert.equal(rows(ui).length,1)
+  ui.language('fr')
+  assert.equal(rows(ui).length,0)
+  await db.put('material.md','# '+query)
+  const custom=await mount(db.send)
+  custom.language('ja')
+  custom.input(query)
+  await custom.settle()
+  assert.equal(rows(custom).length,1)
 })
 
 test('MT-P06 partial search never claims absence, retries repaired files and separates missing topics', async t => {
@@ -338,6 +366,12 @@ test('MT-P07 disabled history follows archived links and retries the same single
   assert.deepEqual(restoreCalls(ui), [])
   assert.deepEqual(db.inventory(), db.before)
   ui.click('恢复这份记忆')
+  for(const [lang,title] of Object.entries({ja:'この記憶を復元しますか？',fr:'Restaurer ce souvenir ?',es:'¿Restaurar este recuerdo?',de:'Diese Erinnerung wiederherstellen?',ru:'Восстановить эту запись?',pt:'Restaurar esta memória?'})){
+    ui.language(lang)
+    assert.equal(ui.one('Modal').props.title,title)
+    assert.ok(text(ui.one('Modal')).includes('排班表'))
+    assert.deepEqual(restoreCalls(ui),[])
+  }
   ui.language('en')
   assert.equal(ui.one('Modal').props.title, 'Restore this memory?')
   assert.ok(text(ui.one('Modal')).includes(stamp.toLocaleString('en', { dateStyle: 'long', timeStyle: 'medium' })))
@@ -478,6 +512,12 @@ for (const enabled of [true, false]) {
     risk().onCancel()
     ui.render()
     ui.click('清空全部记忆')
+    for(const [lang,label] of Object.entries({ja:'完全に削除',fr:'Supprimer définitivement',es:'Eliminar definitivamente',de:'Endgültig löschen',ru:'Удалить навсегда',pt:'Excluir permanentemente'})){
+      ui.language(lang)
+      assert.equal(risk().confirmLabel,label)
+      assert.equal(risk().acknowledged,false)
+      assert.deepEqual(clearCalls(ui),[])
+    }
     ui.language('en')
     assert.equal(risk().acknowledged, false)
     assert.equal(risk().acknowledgeLabel, 'I understand this cannot be undone')

@@ -232,7 +232,7 @@ export function apply(ctx, options = {}) {
             if (typeof body.cursor !== 'string') return sendJson(res, 400, { error: 'invalid_cursor' })
             args.cursor = body.cursor
           }
-          const result = await memory.recall(args)
+          const result = await memory.recall(args, true)
           if (!result || result.ok === false) return sendFailure(res, result)
           return sendJson(res, 200, result)
         }

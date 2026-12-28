@@ -39,12 +39,12 @@ def verify_package(source, installed):
         if rel.parts[0] in ("tests", "testkit", ".github", ".regression") or (
                 rel.parts[0] != "node_modules" and path.name.endswith(".test.mjs")):
             raise ValueError(f"Test files leaked into package: {rel}")
-    zh, en = [catalog(json.loads((installed / f"locale/{lang}.json").read_text(encoding="utf8")))
-              for lang in ("zh", "en")]
-    different = [key for key in zh.keys() | en.keys() if zh.get(key) != en.get(key)]
-    if different or ".meta.title" not in zh or ".meta.description" not in zh:
-        raise ValueError(f"Locale keys or placeholders differ: {sorted(different)}")
-    for lang in ("zh", "en"):
+    en = catalog(json.loads((installed / "locale/en.json").read_text(encoding="utf8")))
+    for lang in ("zh", "en", "ja", "es", "fr", "de", "ru", "pt"):
+        path = f"./locale/{lang}.json"
+        current = catalog(json.loads((installed / path).read_text(encoding="utf8")))
+        if pkg["exports"].get(path) != path or current != en or not {".meta.title", ".meta.description"} <= current.keys():
+            raise ValueError(f"Invalid locale export, keys or placeholders: {lang}")
         detail = json.loads((installed / f"locale/{lang}.json").read_text(encoding="utf8"))["meta"]["detail"]
         if detail != f"locale/{lang}.md" or not (installed / detail).is_file():
             raise ValueError(f"Missing localized description: {detail}")

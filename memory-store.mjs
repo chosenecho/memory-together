@@ -732,7 +732,7 @@ function makeSnippet(text, needles, radius = 60) {
   return `${start > 0 ? '…' : ''}${piece}${end < chars.length ? '…' : ''}`
 }
 
-function searchState(state, query) {
+function searchState(state, query, presentation) {
   const tokens = queryTokens(query)
   if (!tokens.length) return []
   const needle = normalizeForSearch(query).trim()
@@ -740,13 +740,15 @@ function searchState(state, query) {
   for (const definition of ROOTS) {
     const root = state.roots.get(definition.path)
     if (root.issue) continue
+    // Settings match translated built-in labels on the client, even after a language change.
+    const localized = presentation && !parseRootDocument(definition.path, root.source ?? '', true).customTitle
     documents.push({
       path: definition.path,
       root: true,
       name: root.name,
       description: root.description,
       fields: [
-        { field: 'name', text: root.name, weight: 5 },
+        { field: 'name', text: localized ? '' : root.name, weight: 5 },
         { field: 'description', text: root.description, weight: 3 },
         { field: 'body', text: root.body, weight: 1 },
       ],
@@ -1647,7 +1649,7 @@ export class MemoryStore {
 
   // ----- recall ---------------------------------------------------------
 
-  recall(args = {}) {
+  recall(args = {}, presentation = false) {
     try {
       if (args === undefined || args === null) args = {}
       if (typeof args !== 'object' || Array.isArray(args)) {
@@ -1704,7 +1706,7 @@ export class MemoryStore {
       }
       if (hasCursor && typeof args.cursor !== 'string') throw invalidCursor('The cursor must be a string returned by a previous recall call.')
       const state = this._scanState({ strictLinks: false })
-      const hits = searchState(state, query)
+      const hits = searchState(state, query, presentation)
       const digest = searchDigest(hits)
       let offset = 0
       if (hasCursor) {

@@ -329,3 +329,19 @@ test('unacknowledged or cancelled confirmation never sends clear',async()=>{
   await render()('RiskConfirmation').onConfirm()
   assert.equal(calls.filter(v=>v==='clear').length,1)
 })
+
+test('all eight DSH languages supply complete memory translations',()=>{
+  const {dictionaries:dict}=clientHelpers()
+  const languages=['zh','en','ja','es','fr','de','ru','pt']
+  assert.deepEqual(Object.keys(dict),languages)
+  for(const lang of languages){
+    assert.equal(dict[lang].language,lang)
+    assert.deepEqual(Object.keys(dict[lang]),Object.keys(dict.zh))
+    for(const [key,value] of Object.entries(dict[lang])){
+      assert.ok(value.trim(),key)
+      if(!['zh','ja'].includes(lang))assert.doesNotMatch(value,/[\u4e00-\u9fff]/,key)
+      const params=text=>[...text.matchAll(/\{(\w+)\}/g)].map(m=>m[1]).sort()
+      assert.deepEqual(params(value),params(dict.zh[key]),key)
+    }
+  }
+})
