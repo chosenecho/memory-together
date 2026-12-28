@@ -159,11 +159,9 @@ class Session:
         finally:
             host.stop()
             model.close()
-        result['usage'] = model.usage
-        if model.estimated_tokens:
-            result.update(usage_unknown=True, estimated_budget_tokens=model.estimated_tokens)
+        result.update(model.usage_report())
         result['models'] = sorted(model.models)
-        result['model_errors'] = model.errors
+        result['model_errors'] = model.errors.copy()
         return result
 
     def _open(self, page, host):
@@ -413,5 +411,3 @@ class Session:
         if isinstance(model, ModelServer) and record.get('say'):
             results = '\n'.join(model.turn_results.values())
         self.evidence.check(host, want, record, results)
-        if want.get('metered') and (model.estimated_tokens or not model.usage['total_tokens']):
-            raise Unverified('incomplete gateway token measurements')

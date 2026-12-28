@@ -567,6 +567,7 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
   const root=useRef(null),prose=useRef(null),lock=useRef(false)
   const scroll=useRef({current:0,history:0}),focus=useRef(null)
   const enter=useRef(null),composing=useRef(false),request=useRef(0),library=useRef(0),opening=useRef(0)
+  const switchRevision=useRef(0)
   const [space,setSpace]=useState(null),[history,setHistory]=useState(null)
   const [tab,setTab]=useState('current'),[stack,setStack]=useState([])
   const [input,setInput]=useState(''),[query,setQuery]=useState('')
@@ -592,9 +593,22 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
    &&!history?.error&&history?.items?.length===0
 
   function reload() {
-   const id=++library.current
-   api('space',{presentation:true}).then(value=>{if(id===library.current&&lock.current!=='toggle')setSpace(value)})
-    .catch(error=>{if(id===library.current&&lock.current!=='toggle')setSpace({error})})
+   const id=++library.current,revision=switchRevision.current
+   // A toggle supersedes only the switch value of an overlapping library read.
+   const currentSwitch=()=>revision===switchRevision.current&&lock.current!=='toggle'
+   api('space',{presentation:true}).then(value=>{
+    if(id!==library.current)return
+    if(currentSwitch()){
+     if(value.stateError)setToggleError(null)
+     setSpace(value)
+    } else if(value.memory)setSpace(previous=>({...previous,memory:value.memory}))
+   }).catch(error=>{
+    if(id!==library.current||!currentSwitch())return
+    setToggleError(null)
+    setSpace(previous=>previous?.memory||previous?.stateError
+     ?{...previous,stateError:true}
+     :{error})
+   })
    listSnapshots().then(value=>{if(id===library.current)setHistory(value)})
     .catch(error=>{if(id===library.current)setHistory({items:[],error})})
   }
@@ -694,9 +708,17 @@ window.__ModuleLoader__.load({ id:"dsh-memory-together", factory(require) {
     setSpace(previous=>({...previous,enabled:result.enabled??next,stateError:false}))
    } catch {
     const actual=await api('space',{presentation:true}).catch(()=>null)
-    if(actual&&!actual.stateError)setSpace(actual)
-    if(!actual||actual.stateError||actual.enabled!==next)setToggleError({next})
-   } finally {lock.current=false;setBusy('')}
+    if(actual?.stateError||typeof actual?.enabled!=='boolean'){
+     setSpace(previous=>({...previous,...actual,stateError:true}))
+    } else {
+     setSpace(actual)
+     if(actual.enabled!==next)setToggleError({next})
+    }
+   } finally {
+    switchRevision.current++
+    lock.current=false
+    setBusy('')
+   }
   }
 
   function savePosition() {return root.current?scrollHost(root.current).scrollTop:0}

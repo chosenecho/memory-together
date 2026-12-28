@@ -4,6 +4,7 @@ import json
 import re
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -131,13 +132,18 @@ class Regression(unittest.TestCase):
         (self.home/'x.yaml').write_text('id: x\nsteps: [{say: hello}]')
         self.assertFalse(scenario.load(self.home, level='L4'))
 
-    def test_relay(self):
-        cfg = dict(model=dict(route='test', gateway='http://localhost/v1', gateway_key='test',
-                              budget_tokens=9999, max_tokens=12))
+    def relay(self):
+        cfg = tomllib.loads((ROOT / 'testkit/env.toml').read_text(encoding='utf8'))
+        cfg['model'].update(route='test', gateway='http://localhost/v1', gateway_key='test')
         server = model.ModelServer(cfg, 'relay')
         self.addCleanup(server.close)
         server.allowed_tools = {'read'}
+        return server
+
+    def test_relay(self):
+        server = self.relay()
         request = dict(messages=[dict(role='user', content='hello')],
+                       max_completion_tokens=server.cfg['model']['max_tokens'] // 2,
                        tools=[dict(function=dict(name=x)) for x in ('read','edit')])
         raw = json.dumps(request).encode()
         h = Mock(path='/v1/chat/completions', headers={'Content-Length':len(raw)}, rfile=io.BytesIO(raw))
@@ -148,7 +154,34 @@ class Regression(unittest.TestCase):
             server._handle(h)
             forwarded = json.loads(conn.return_value.request.call_args.args[2])
         self.assertEqual(forwarded, dict(request, model='test'))
+        self.assertTrue(server.usage_unknown)
+        self.assertIsNone(server.usage['total_tokens'])
         self.assertFalse(server.errors)
+
+    def test_repeated_relay_keeps_known_usage(self):
+        server = self.relay()
+        request = dict(messages=[dict(role='user', content='hello')], max_tokens=131072)
+        raw = json.dumps(request).encode()
+        known = dict(prompt_tokens=101000, completion_tokens=1000)
+        with patch('model.http.client.HTTPConnection') as conn:
+            response = conn.return_value.getresponse.return_value
+            response.status = 200
+            for usage in (known, known, None, known):
+                response.read.return_value = json.dumps(dict(choices=[dict(message=dict(content='ok'))], usage=usage)).encode()
+                h = Mock(path='/v1/chat/completions', headers={'Content-Length':len(raw)}, rfile=io.BytesIO(raw))
+                server._handle(h)
+                h.send_error.assert_not_called()
+            self.assertEqual(conn.return_value.request.call_count, 4)
+            for call in conn.return_value.request.call_args_list:
+                self.assertEqual(json.loads(call.args[2]), dict(request, model='test'))
+        self.assertFalse(server.errors)
+        self.assertTrue(server.usage_unknown)
+        self.assertEqual(server.usage, dict(prompt_tokens=303000, completion_tokens=3000, total_tokens=306000))
+
+    def test_metered_does_not_gate_functional_checks(self):
+        self.check(dict(metered=True, reply_contains=['ok']), 'ok')
+        with self.assertRaisesRegex(scenario.StepFailed, 'page does not show'):
+            self.check(dict(metered=True, reply_contains=['missing']), 'ok')
 
     def test_leak(self):
         want = self.case('mt-04')['steps'][-1]['expect']
@@ -297,11 +330,7 @@ class Regression(unittest.TestCase):
             self.check({'cleared':True})
 
     def test_stream_passthrough(self):
-        cfg = dict(model=dict(route='test', gateway='http://localhost/v1', gateway_key='test',
-                              budget_tokens=9999, max_tokens=12))
-        server = model.ModelServer(cfg, 'relay')
-        self.addCleanup(server.close)
-        server.allowed_tools = {'read'}
+        server = self.relay()
         request = dict(messages=[dict(role='user', content='hello')], stream=True,
                        tools=[dict(function=dict(name=x)) for x in ('read','edit')])
         raw = json.dumps(request).encode()
@@ -316,6 +345,10 @@ class Regression(unittest.TestCase):
             response.__iter__.return_value = chunks
             server._handle(h)
             forwarded = json.loads(conn.return_value.request.call_args.args[2])
+        self.assertNotIn('max_completion_tokens', forwarded)
+        self.assertNotIn('max_tokens', forwarded)
+        self.assertTrue(forwarded['stream_options']['include_usage'])
+        self.assertTrue(server.usage_unknown)
         self.assertEqual(forwarded['tools'], request['tools'])
         self.assertEqual(forwarded['messages'], request['messages'])
         self.assertEqual(h.wfile.getvalue(), b''.join(chunks))

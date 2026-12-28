@@ -566,6 +566,263 @@ test('MT-P11 unknown switch, failed save and exact retry leave memories and hist
   assert.equal((await db.snapshots.list()).items[0].id, db.id)
 })
 
+const switchWrites = ui => ui.calls.filter(({ action }) => action === 'on' || action === 'off')
+function checkSwitch(ui, enabled) {
+  assert.equal(ui.one('Switch').props.checked, enabled)
+  assert.match(ui.content(), enabled ? /让 AI 记住你的偏好和经历/ : /已有记忆和快照会保留/)
+  assert.doesNotMatch(ui.content(), /未能保存更改|暂时无法读取长期记忆状态/)
+  assert.deepEqual(memorySwitch(), { enabled })
+}
+
+for (const next of [true, false]) {
+  const action = next ? 'on' : 'off'
+  for (const timing of ['during save', 'after save', 'after save on history']) {
+    test('MT-P11 M1 late space keeps fresh lists and switch ' + action + ' ' + timing, async t => {
+      const db = await versions(t)
+      setMemoryEnabled(!next)
+      const held = new Map()
+      const ui = await mount(async (url, options, body) => {
+        const wait = held.get(body.action)
+        const response = await db.send(url, options)
+        if (!wait) return response
+        held.delete(body.action)
+        const payload = await response.json()
+        return { ...response, json: () => wait.promise.then(() => payload) }
+      })
+      const historyTab = timing.endsWith('history')
+      if (!historyTab) {
+        ui.tab('history')
+        await ui.settle()
+      }
+      await db.put(topic, '# 刷新后的主题')
+      const id = await db.capture()
+      const old = Promise.withResolvers(), list = Promise.withResolvers(), saved = Promise.withResolvers()
+      held.set('space', old)
+      held.set('snapshot-list', list)
+      held.set(action, saved)
+      ui.tab(historyTab ? 'history' : 'current')
+      await ui.settle()
+      const change = ui.one('Switch').props.onChange
+      const pending = change(next)
+      await ui.settle()
+      assert.equal(held.size, 0)
+      assert.equal(ui.one('Switch').props.disabled, true)
+      await change(next)
+      if (next) { list.resolve(); await ui.settle() }
+      if (timing === 'during save') {
+        old.resolve()
+        await ui.settle()
+        assert.equal(ui.one('Switch').props.disabled, true)
+      }
+      saved.resolve()
+      await pending
+      await ui.settle()
+      checkSwitch(ui, next)
+      if (timing !== 'during save') { old.resolve(); await ui.settle() }
+      if (!next) { list.resolve(); await ui.settle() }
+      checkSwitch(ui, next)
+      if (historyTab) assert.ok(ui.keyed('snapshot:' + id))
+      else assert.match(text(ui.keyed('row:' + topic)), /刷新后的主题/)
+      assert.deepEqual(switchWrites(ui), [{ action }])
+
+      // A subsequent valid refresh must still reflect a new persisted value.
+      setMemoryEnabled(!next)
+      ui.tab(historyTab ? 'current' : 'history')
+      await ui.settle()
+      checkSwitch(ui, !next)
+    })
+  }
+
+  for (const failure of ['lost', 'stateError']) {
+    test('MT-P11 M2 unknown after ' + action + ' and ' + failure + ' readback retries without writing', async t => {
+      const db = await versions(t)
+      setMemoryEnabled(!next)
+      const old = Promise.withResolvers()
+      let hold = false, unreadable = false
+      const ui = await mount(async (url, options, body) => {
+        const response = await db.send(url, options)
+        if (body.action === action) throw Error('lost save response')
+        if (body.action !== 'space') return response
+        const payload = await response.json()
+        if (hold) return { ...response, json: () => old.promise.then(() => payload) }
+        if (!unreadable) return response
+        if (failure === 'lost') throw Error('lost state response')
+        return { ...response, json: async () => ({ ...payload, enabled: false, stateError: true }) }
+      })
+      const unknown = () => {
+        assert.equal(ui.all('Switch').length, 0)
+        assert.equal(ui.content().split('暂时无法读取长期记忆状态。').length, 2)
+        assert.doesNotMatch(ui.content(), /未能保存更改/)
+        ui.one('Button', '重试')
+        if (failure === 'lost') assert.equal(rows(ui).length, 9)
+        else assert.ok(ui.keyed('snapshot:' + db.id))
+      }
+      if (failure === 'lost') {
+        ui.tab('history')
+        await ui.settle()
+      }
+      hold = true
+      ui.tab(failure === 'lost' ? 'current' : 'history')
+      await ui.settle()
+      hold = false
+      unreadable = true
+      await ui.one('Switch').props.onChange(next)
+      await ui.settle()
+      assert.deepEqual(memorySwitch(), { enabled: next })
+      unknown()
+      if (failure === 'lost') { old.resolve(); await ui.settle(); unknown() }
+      await ui.click('重试')
+      await ui.settle()
+      unknown()
+      unreadable = false
+      await ui.click('重试')
+      await ui.settle()
+      checkSwitch(ui, next)
+      if (failure === 'stateError') { old.resolve(); await ui.settle(); checkSwitch(ui, next) }
+      assert.deepEqual(switchWrites(ui), [{ action }])
+      assert.deepEqual(db.inventory(), db.before)
+      assert.equal((await db.snapshots.list()).items[0].id, db.id)
+    })
+  }
+
+  for (const tab of ['history', 'current']) {
+    test('MT-P11 M2 confirmed ' + action + ' failure then unreadable state on ' + tab + ' retries only reads', async t => {
+      const db = await versions(t)
+      setMemoryEnabled(!next)
+      let blocked = true
+      const ui = await mount(async (url, options, body) => {
+        if (body.action === action && blocked) {
+          blocked = false
+          throw Error('save not delivered')
+        }
+        return db.send(url, options)
+      })
+      await ui.one('Switch').props.onChange(next)
+      await ui.settle()
+      assert.equal(ui.one('Switch').props.checked, !next)
+      assert.equal(ui.content().split('未能保存更改。').length, 2)
+      if (tab === 'current') {
+        ui.tab('history')
+        await ui.settle()
+        assert.match(ui.content(), /未能保存更改/)
+      }
+
+      await fs.writeFile(join(db.store.dataDir, 'state.json'), '{')
+      ui.tab(tab)
+      await ui.settle()
+      const unknown = () => {
+        assert.equal(ui.all('Switch').length, 0)
+        assert.equal(ui.content().split('暂时无法读取长期记忆状态。').length, 2)
+        assert.doesNotMatch(ui.content(), /未能保存更改/)
+        ui.one('Button', '重试')
+        if (tab === 'history') assert.ok(ui.keyed('snapshot:' + db.id))
+        else assert.equal(rows(ui).length, 9)
+      }
+      unknown()
+      const start = ui.calls.length
+      await ui.click('重试')
+      await ui.settle()
+      assert.ok(ui.calls.slice(start).some(call => call.action === 'space'))
+      assert.deepEqual(memorySwitch(), { enabled: false, stateError: true })
+      unknown()
+      setMemoryEnabled(!next)
+      await ui.click('重试')
+      await ui.settle()
+      checkSwitch(ui, !next)
+      assert.deepEqual(switchWrites(ui), [{ action }])
+      assert.deepEqual(db.inventory(), db.before)
+      assert.equal((await db.snapshots.list()).items[0].id, db.id)
+    })
+  }
+
+  for (const tab of ['current', 'history']) {
+    test('MT-P11 M2 lost ' + tab + ' refresh after failed ' + action + ' cannot retry the write', async t => {
+      const db = await versions(t)
+      setMemoryEnabled(!next)
+      const stale = Promise.withResolvers()
+      let phase = 'initial'
+      const ui = await mount(async (url, options, body) => {
+        if (body.action === action && phase === 'initial') throw Error('save not delivered')
+        const response = await db.send(url, options)
+        if (phase === 'hold') {
+          const payload = await response.json()
+          return { ...response, json: () => stale.promise.then(() => payload) }
+        }
+        if (phase === 'lost' && body.action === 'space') throw Error('lost refresh')
+        return response
+      })
+      if (tab === 'history') { ui.tab(tab); await ui.settle() }
+      await ui.one('Switch').props.onChange(next)
+      await ui.settle()
+      assert.equal(ui.one('Switch').props.checked, !next)
+      assert.equal(ui.content().split('未能保存更改。').length, 2)
+      phase = 'hold'
+      ui.tab(tab === 'current' ? 'history' : 'current')
+      await ui.settle()
+      phase = 'lost'
+      ui.tab(tab)
+      await ui.settle()
+      const unknown = () => {
+        assert.equal(ui.all('Switch').length, 0)
+        assert.equal(ui.content().split('暂时无法读取长期记忆状态。').length, 2)
+        assert.doesNotMatch(ui.content(), /未能保存更改/)
+        ui.one('Button', '重试')
+        if (tab === 'history') assert.ok(ui.keyed('snapshot:' + db.id))
+        else assert.equal(rows(ui).length, 9)
+      }
+      unknown()
+      stale.resolve()
+      await ui.settle()
+      unknown()
+      const start = ui.calls.length
+      phase = 'recovered'
+      await ui.click('重试')
+      await ui.settle()
+      assert.ok(ui.calls.slice(start).some(call => call.action === 'space'))
+      assert.deepEqual(switchWrites(ui), [{ action }])
+      checkSwitch(ui, !next)
+      assert.deepEqual(db.inventory(), db.before)
+      assert.equal((await db.snapshots.list()).items[0].id, db.id)
+    })
+  }
+}
+
+test('MT-P11 M2 lost initial read has no topics but a lost refresh keeps the last usable topics', async t => {
+  const db = await versions(t)
+  let lost = true
+  const ui = await mount(async (url, options, body) => {
+    const response = await db.send(url, options)
+    if (lost && body.action === 'space') throw Error('lost read')
+    return response
+  })
+  assert.equal(rows(ui).length, 0)
+  assert.equal(ui.all('Switch').length, 0)
+  assert.match(ui.content(), /暂时无法读取长期记忆状态/)
+  assert.doesNotMatch(ui.content(), /暂无记忆/)
+  lost = false
+  await ui.click('重试')
+  await ui.settle()
+  checkSwitch(ui, true)
+  ui.tab('history')
+  await ui.settle()
+  await db.put(topic, '# 后续更新')
+  lost = true
+  ui.tab('current')
+  await ui.settle()
+  assert.equal(ui.all('Switch').length, 0)
+  assert.equal(rows(ui).length, 9)
+  assert.match(text(ui.keyed('row:' + topic)), /新摘要/)
+  await ui.click('重试')
+  await ui.settle()
+  assert.match(text(ui.keyed('row:' + topic)), /新摘要/)
+  lost = false
+  await ui.click('重试')
+  await ui.settle()
+  checkSwitch(ui, true)
+  assert.match(text(ui.keyed('row:' + topic)), /后续更新/)
+  assert.deepEqual(switchWrites(ui), [])
+})
+
 test('MT-P12 out-of-order search and file responses cannot reopen stale details or replace a cleared query', async t => {
   const db = await versions(t)
   const oldSearch = Promise.withResolvers(), oldFile = Promise.withResolvers(), cleared = Promise.withResolvers()

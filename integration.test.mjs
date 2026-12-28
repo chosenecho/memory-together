@@ -982,7 +982,9 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   const rootUrl = new URL('./', import.meta.url)
   const pkg = JSON.parse(readFileSync(new URL('package.json', rootUrl), 'utf8'))
   assert.equal(pkg.name, 'dsh-memory-together')
-  assert.equal(pkg.version, '0.5.0')
+  assert.match(pkg.version, /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/)
+  const changelog = readFileSync(new URL('CHANGELOG.md', rootUrl), 'utf8')
+  assert.equal(changelog.match(/^##[ \t]+(.+)$/m)?.[1].trim(), pkg.version, 'first changelog entry must match the package version')
   assert.equal(pkg.type, 'module')
   assert.deepEqual(pkg.exports, {
     './locale/en.json': './locale/en.json',

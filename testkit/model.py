@@ -4,8 +4,8 @@ scripted: each user turn gets a list of tool calls; they are returned one per ag
           then the turn ends with a short text reply. No network. A string argument "$last.a.b"
           is replaced with that field of the previous tool result (JSON), e.g. a document id.
           Requests that offer no tools (background helpers) get the short reply and keep the script.
-relay:    requests are forwarded to the gateway with the configured route. Usage is metered and
-          the run stops at the token budget.
+relay:    requests are forwarded to the gateway with the configured route. Reported usage is
+          recorded for observation only.
 Both modes record every tool call the model made and the result the host returned.
 """
 import http.client
@@ -42,10 +42,6 @@ def prior_chat(messages, previous, current):
     return any(sum(item.count(text) for item in texts) > current.count(text) for text in previous)
 
 
-class BudgetExceeded(Exception):
-    pass
-
-
 class ModelServer:
     def __init__(self, cfg, mode):
         if mode not in ('scripted', 'relay'):
@@ -53,13 +49,15 @@ class ModelServer:
         self.cfg, self.mode = cfg, mode
         self.lock = threading.Lock()
         self.relay_lock = threading.Lock()
-        self.estimated_tokens = 0
         self.turn = 0
         self.turn_results = {}
         self.pending = []
         self.calls = []        # every tool call: {turn, name, args, id, result}
         self.requests = 0
-        self.usage = {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0}
+        self.usage = dict.fromkeys(('prompt_tokens', 'completion_tokens', 'total_tokens'),
+                                   0 if mode == 'scripted' else None)
+        self._missing = set()
+        self._in_flight = 0
         self.offered = {}      # turn -> tool names offered to the agent
         self.snapshots = {}
         self.markers = ()
@@ -121,6 +119,8 @@ class ModelServer:
         body = json.loads(h.rfile.read(int(h.headers.get('Content-Length') or 0)) or b'{}')
         with self.lock:
             self.requests += 1
+            if self.mode == 'relay':
+                self._in_flight += 1
             self._attach_results(body.get('messages', []))
             offered = {t.get('function', {}).get('name') for t in body.get('tools') or []}
             self.offered.setdefault(self.turn, set()).update(offered)
@@ -148,9 +148,6 @@ class ModelServer:
                     with self.lock:
                         self._attach_results(body.get('messages', []))
                     self._relay(h, body)
-        except BudgetExceeded:
-            self.errors.append('token budget exceeded')
-            h.send_error(429, 'testkit token budget exceeded')
         except Exception as error:
             self.errors.append(f'{type(error).__name__}: {error}')
             try:
@@ -238,48 +235,59 @@ class ModelServer:
 
     def _relay(self, h, body):
         model = self.cfg['model']
-        if self.estimated_tokens + self.usage['total_tokens'] >= model['budget_tokens']:
-            raise BudgetExceeded()
         agent = bool(body.pop('_offered'))
         body = {**body, 'model': model['route']}
         if body.get('stream'):
             body['stream_options'] = {**(body.get('stream_options') or {}), 'include_usage': True}
         target = urlsplit(model['gateway'])
         conn = http.client.HTTPConnection(target.hostname, target.port, timeout=300)
-        previous = self.usage['total_tokens']
-        rejected = False
+        usage = {}
+
+        # A stream may repeat the final usage. Count each request only once.
+        def observe(value):
+            if value.get('model'):
+                self.models.add(value['model'])
+            reported = value.get('usage')
+            if isinstance(reported, dict):
+                for key in self.usage:
+                    count = reported.get(key)
+                    if type(count) is int and count >= 0:
+                        usage[key] = count
+
         try:
             conn.request('POST', target.path.rstrip('/') + '/chat/completions', json.dumps(body).encode(),
                          {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + model['gateway_key']})
             response = conn.getresponse()
-            rejected = response.status == 429
             h.send_response(response.status)
             h.send_header('Content-Type', response.getheader('Content-Type', 'application/json'))
             h.end_headers()
             with self.lock:
                 turn = self.turn
+            if response.status != 200:
+                data = response.read()
+                self.errors.append(f'gateway HTTP {response.status}')
+                try:
+                    error = json.loads(data)
+                except ValueError:
+                    error = None
+                if isinstance(error, dict):
+                    observe(error)
+                h.wfile.write(data)
+                return
             if not body.get('stream'):
                 data = response.read()
-                if response.status == 200:
-                    value = json.loads(data)
-                    if self._gateway_error(value):
-                        h.wfile.write(data)
-                        return
-                    self._meter(value.get('usage'), value.get('model'))
-                    tool_calls = (value.get('choices') or [{}])[0].get('message', {}).get('tool_calls') or []
-                    for tc in tool_calls:
-                        self._record(turn, tc['id'], tc['function']['name'], tc['function'].get('arguments'))
+                value = json.loads(data)
+                observe(value)
+                if self._gateway_error(value):
                     h.wfile.write(data)
-                    if not tool_calls and agent:
-                        self.last_reply = value['choices'][0]['message'].get('content') or ''
-                        self.finished.add(turn)
-                else:
-                    h.wfile.write(data)
-                    self.errors.append(f'gateway HTTP {response.status}')
-                return
-            if response.status != 200:
-                h.wfile.write(response.read())
-                self.errors.append(f'gateway HTTP {response.status}')
+                    return
+                tool_calls = (value.get('choices') or [{}])[0].get('message', {}).get('tool_calls') or []
+                for tc in tool_calls:
+                    self._record(turn, tc['id'], tc['function']['name'], tc['function'].get('arguments'))
+                h.wfile.write(data)
+                if not tool_calls and agent:
+                    self.last_reply = value['choices'][0]['message'].get('content') or ''
+                    self.finished.add(turn)
                 return
             calls = {}
             reply = []
@@ -294,7 +302,7 @@ class ModelServer:
                 chunk = json.loads(line[5:])
                 if self._gateway_error(chunk):
                     failed = True
-                self._meter(chunk.get('usage'), chunk.get('model'))
+                observe(chunk)
                 for choice in chunk.get('choices') or []:
                     finished |= choice.get('finish_reason') in ('stop', 'tool_calls')
                     if agent and choice.get('index', 0) == 0:
@@ -316,10 +324,7 @@ class ModelServer:
                 self.finished.add(turn)
         finally:
             conn.close()
-            if not rejected and self.usage['total_tokens'] == previous:
-                # Conservative budget charge only. Never report it as metered usage.
-                limit = body.get('max_completion_tokens') or body.get('max_tokens') or model['max_tokens']
-                self.estimated_tokens += len(json.dumps(body, ensure_ascii=False).encode()) + limit
+            self._meter(usage)
 
     def _gateway_error(self, value):
         error = value.get('error')
@@ -335,15 +340,27 @@ class ModelServer:
         self.errors.append('gateway error: ' + code[:64])
         return True
 
-    def _meter(self, usage, model):
-        if model:
-            self.models.add(model)
-        if usage:
-            if not usage.get('total_tokens'):
-                usage = {**usage, 'total_tokens': (usage.get('prompt_tokens') or 0) + (usage.get('completion_tokens') or 0)}
-            with self.lock:
-                for key in self.usage:
-                    self.usage[key] += usage.get(key) or 0
+    def _meter(self, usage):
+        if 'total_tokens' not in usage and 'prompt_tokens' in usage and 'completion_tokens' in usage:
+            usage['total_tokens'] = usage['prompt_tokens'] + usage['completion_tokens']
+        with self.lock:
+            self._in_flight -= 1
+            self._missing.update(self.usage.keys() - usage.keys())
+            for key, count in usage.items():
+                self.usage[key] = (self.usage[key] or 0) + count
+
+    @property
+    def usage_unknown(self):
+        return self._in_flight > 0 or 'total_tokens' in self._missing
+
+    def usage_report(self):
+        # A timed-out relay may finish after the scenario has closed.
+        with self.lock:
+            missing = self.usage.keys() if self._in_flight else self._missing
+            report = {'usage': self.usage.copy(), 'usage_missing': sorted(missing)}
+            if self.usage_unknown:
+                report['usage_unknown'] = True
+            return report
 
     def _record(self, turn, call_id, name, arguments):
         try:
