@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
+import { library } from './tests/product/library.mjs'
+import { mount } from './tests/product/page.mjs'
 
 const source = readFileSync(new URL('./client.js', import.meta.url), 'utf8')
 const compact = source.replace(/\s+/g, ' ')
@@ -15,14 +17,6 @@ function countMatches(text, pattern) {
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function sliceBetween(text, startMarker, endMarker) {
-  const start = text.indexOf(startMarker)
-  assert.notEqual(start, -1, 'missing marker: ' + startMarker)
-  const end = text.indexOf(endMarker, start + startMarker.length)
-  assert.notEqual(end, -1, 'missing end marker: ' + endMarker)
-  return text.slice(start, end)
 }
 
 function trackedExports(names, log) {
@@ -130,11 +124,41 @@ test('API：唯一设置路由，POST + 自定义头 + JSON，只调用契约内
   assert.match(source,/omitHtml:true/)
 })
 
-test('snapshot requests preserve id, path and whole library scope',()=>{
-  const restore=sliceBetween(source,'function restoreSnapshot(', 'function pad2(')
-  assert.match(restore,/const fields=\{id:id\}/)
-  assert.match(restore,/if\(typeof filePath==='string'&&filePath\) fields\.path=filePath/)
-  assert.match(restore,/return api\('snapshot-restore',fields\)/)
+test('snapshot requests preserve id, path and whole library scope', async t => {
+  const db = await library(t)
+  await db.put('identity.md', '# 旧安排\n\n> 旧摘要\n\n旧正文')
+  await db.put('notes/a.md', '旧笔记')
+  const archived = await db.capture()
+  await db.put('identity.md', '# 新安排\n\n> 新摘要\n\n新正文')
+  await db.put('notes/a.md', '新笔记')
+
+  const ui = await mount(db.send)
+  ui.tab('history')
+  await ui.settle()
+  await ui.keyed('snapshot:' + archived).click()
+  await ui.settle()
+  await ui.keyed('row:identity.md').click()
+  await ui.settle()
+  ui.click('恢复这份记忆')
+  ui.render()
+  await ui.click('恢复')
+  await ui.settle()
+  assert.deepEqual(ui.calls.filter(call => call.action === 'snapshot-restore'), [
+    { action: 'snapshot-restore', id: archived, path: 'identity.md' },
+  ])
+
+  const whole = await mount(db.send)
+  whole.tab('history')
+  await whole.settle()
+  await whole.keyed('snapshot:' + archived).click()
+  await whole.settle()
+  whole.click('恢复全部记忆')
+  whole.render()
+  await whole.click('全部恢复')
+  await whole.settle()
+  const restores = whole.calls.filter(call => call.action === 'snapshot-restore')
+  assert.deepEqual(restores, [{ action: 'snapshot-restore', id: archived }])
+  assert.equal('path' in restores[0], false)
 })
 
 test('A V2 retains host controls, native theme, sticky narrow layout and safe interaction',()=>{

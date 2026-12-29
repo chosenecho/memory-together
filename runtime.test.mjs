@@ -30,6 +30,7 @@ import {
 import fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path, { dirname, join } from 'node:path'
+import { assertSingleRawCollection, trackFileAccess } from './tests/helpers/file-access.mjs'
 
 const ATOMIC_STUB = 'data:text/javascript,' + encodeURIComponent(`
 export const writeFileAtomic = (target, content, options) =>
@@ -1429,4 +1430,113 @@ for (const persistent of [false, true]) test('failed release before failed captu
   h.beginTurn(agent, 3)
   assert.ok(memoryContext(await h.assemble(agent)))
   assert.equal(h.sandbox.pluginRoots(agent.session).length, 1)
+})
+
+test('missing topics stay Missing in the injected index while healthy topics keep their summaries', async t => {
+  const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  seedMemory(store)
+  rmSync(join(store.root, 'values.md'))
+  await h.start()
+  const agent = h.makeAgent({ id: 'missing-topic', preset: 'standard', mode: 'workspace-write' })
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent, 1)
+  const first = memoryContext(await h.assemble(agent))
+  assert.ok(first)
+  assert.match(first.text, /\[Values and beliefs\]\(values\.md\) \[Missing\]/)
+  assert.ok(first.text.includes(DESC_V1))
+  assert.equal(first.text.includes(BODY_V1), false)
+  assert.equal(first.text.includes(CHILD_V1), false)
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
+  writeRoot(store.root, 'values.md', { name: 'Values and beliefs', description: 'Values restored', body: 'PRIVATE_VALUES' })
+  h.endTurn(agent, 1)
+  h.beginTurn(agent, 2)
+  const second = memoryContext(await h.assemble(agent))
+  assert.ok(second)
+  assert.match(second.text, /\[Values and beliefs\]\(values\.md\) — Values restored/)
+  assert.doesNotMatch(second.text, /\[Missing\]/)
+  assert.equal(second.text.includes('PRIVATE_VALUES'), false)
+  assert.equal(snapshotManifests(store).length, 2)
+  assert.equal(h.warnings.length, 0)
+})
+
+test('removing title and summary keeps the turn grant usable and the next turn injects a plain-text index', async t => {
+  const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  const rootsV1 = seedMemory(store)
+  await h.start()
+  const agent = h.makeAgent({ id: 'plain-index', preset: 'standard', mode: 'workspace-write' })
+  await h.emitCreated(agent.agent)
+  h.beginTurn(agent, 1)
+  const first = assertMemoryContext(await h.assemble(agent), store, {
+    roots: rootsV1,
+    description: DESC_V1,
+    absent: [BODY_V1, CHILD_V1],
+  })
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
+  const plain = '目前每周三晚上练琴，周末排练。'
+  writeFileSync(join(store.root, 'interests.md'), plain)
+  const target = await h.ctx.fs.resolve(join(store.root, 'interests.md'))
+  const writer = { token: Symbol('plain-edit'), host: undefined, agent: agent.agent }
+  await h.runTool(writer, async () => {
+    await h.emitIntent('fs/edit-intent', target, writer)
+    assert.deepEqual(h.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
+  })
+  assert.equal(readFileSync(join(store.root, 'interests.md'), 'utf8'), plain)
+  assert.equal(snapshotManifests(store).length, 1)
+  assert.equal(memoryContext(await h.assemble(agent)).text, first)
+  h.endTurn(agent, 1)
+  h.beginTurn(agent, 2)
+  const second = memoryContext(await h.assemble(agent))
+  assert.ok(second)
+  assert.match(second.text, /\[Interests and desires\]\(interests\.md\) \[Has notes, Linked notes\]/)
+  assert.equal(second.text.includes(DESC_V1), false)
+  assert.equal(second.text.includes('练琴'), false)
+  assert.equal(second.text.includes(CHILD_V1), false)
+  assert.deepEqual(h.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
+  assert.equal(snapshotManifests(store).length, 2)
+  assert.equal(h.atomic.lockCalls.length, 2)
+  const writer2 = { token: Symbol('plain-edit-2'), host: undefined, agent: agent.agent }
+  await h.runTool(writer2, async () => {
+    await h.emitIntent('fs/write-intent', target, writer2)
+  })
+  assert.equal(readFileSync(join(store.root, 'interests.md'), 'utf8'), plain)
+  assert.equal(h.warnings.length, 0)
+})
+
+test('turn preparation uses the captured index without rescanning the store', async t => {
+  const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  const roots = seedMemory(store)
+  await h.start()
+  const agent = h.makeAgent({ id: 'no-rescan', preset: 'standard', mode: 'workspace-write' })
+  await h.emitCreated(agent.agent)
+  const originalSummary = MemoryStore.prototype.summary
+  const originalReadIndex = MemoryStore.prototype.readIndex
+  let rescans = 0
+  MemoryStore.prototype.summary = function () { rescans++; throw new Error('summary rescan') }
+  MemoryStore.prototype.readIndex = function () { rescans++; throw new Error('readIndex rescan') }
+  try {
+    const prepared = await trackFileAccess(store.root, async () => {
+      h.beginTurn(agent, 1)
+      return h.assemble(agent)
+    })
+    assertSingleRawCollection(prepared.access, {
+      directories: ['', 'interests'],
+      files: [...ROOTS.map(root => root.path), 'interests/piano.md'],
+    })
+    const text = assertMemoryContext(prepared.value, store, {
+      roots,
+      description: DESC_V1,
+      absent: [BODY_V1, CHILD_V1],
+    })
+    assert.ok(text.includes(DESC_V1))
+    assert.equal(rescans, 0)
+    const cached = await trackFileAccess(store.root, () => h.assemble(agent))
+    assert.deepEqual(cached.access, { readdir: [], readFile: [] })
+    assert.equal(h.warnings.length, 0)
+  } finally {
+    MemoryStore.prototype.summary = originalSummary
+    MemoryStore.prototype.readIndex = originalReadIndex
+  }
 })

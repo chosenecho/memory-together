@@ -12,7 +12,7 @@
 
 ## 验证与排查
 
-按[测试规范](testing.md)选择验证层级，从[覆盖清单](coverage.md)定位根目录的测试用例。`tests/product/` 提供存储与页面夹具，`tests/regression/` 负责工程回归、基线比较和打包检查。
+按[测试规范](testing.md)执行日常工程回归和按需的产品体验验证；从[覆盖清单](coverage.md)定位根目录的测试用例和未覆盖边界。`tests/product/` 提供存储与页面夹具，`tests/regression/` 负责工程回归、基线比较和打包检查。
 
 需要复现宿主交互时，按[隔离宿主说明](../testkit/README.md)使用 `testkit/` 执行 `tests/scenarios/` 中的场景，合成记忆样本在 `tests/fixtures/`。
 

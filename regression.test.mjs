@@ -4,8 +4,9 @@ import fs from 'node:fs/promises'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createHash} from 'node:crypto'
-import {MemoryStore,setMemoryEnabled,isMemoryEnabled} from './memory-store.mjs'
+import {MemoryStore,ROOTS,setMemoryEnabled,isMemoryEnabled} from './memory-store.mjs'
 import {SnapshotStore} from './snapshots.mjs'
+import {assertSingleRawCollection,trackFileAccess} from './tests/helpers/file-access.mjs'
 
 async function fixture(t, options={}) {
   const env={DSH_HOME:await fs.mkdtemp(join(tmpdir(),'memory-review-'))}
@@ -190,7 +191,7 @@ test('search locates a child by its filename even when the body lacks the term',
   assert.match(result.results[0].snippet,/pianist/)
 })
 
-for (const phase of ['displaced','committed']) test('interrupted clear recovers history and memory together at '+phase,async t=>{
+for (const phase of ['prepared','applying','displaced','committed']) test('interrupted clear recovers history and memory together at '+phase,async t=>{
   const {store,env,ops,capture,file}=await fixture(t)
   await fs.writeFile(file('experience.md'),'example')
   const id=await capture()
@@ -198,11 +199,75 @@ for (const phase of ['displaced','committed']) test('interrupted clear recovers 
   const snapshots=new SnapshotStore({env,store:crashing,fileOps:ops})
   const result=await snapshots.clearAll()
   assert.equal(result.ok,false)
+  assert.match(result.message,new RegExp('Simulated crash at phase '+phase))
   store.ensure()
   const committed=phase==='committed'
   assert.equal(store.readActive('experience.md').ok,!committed)
   assert.deepEqual((await snapshots.list()).items.map(m=>m.id),committed?[]:[id])
   assert.deepEqual((await fs.readdir(store.dataDir)).filter(n=>n.startsWith('snapshots.deleting-')),[])
+})
+
+test('failed clear rolls back current memory and history at every write phase', async t => {
+  for (const phase of ['prepared', 'applying', 'displaced', 'applied']) {
+    const { env, store, file, capture, ops } = await fixture(t)
+    await fs.writeFile(file('note.md'), 'keep current memory')
+    const id = await capture()
+    const before = store.snapshotFiles()
+    setMemoryEnabled(false, env)
+    const failing = new MemoryStore({ env, hooks: { failAt: step => step === phase } })
+    const snapshots = new SnapshotStore({ env, store: failing, fileOps: ops })
+    const result = await snapshots.clearAll()
+    assert.equal(result.ok, false, phase)
+    assert.match(result.message, new RegExp('Injected storage failure at phase ' + phase))
+    const reader = new MemoryStore({ env })
+    assert.deepEqual(reader.snapshotFiles(), before, phase)
+    assert.equal(reader.readActive('note.md').content, 'keep current memory', phase)
+    assert.deepEqual((await snapshots.list()).items.map(m => m.id), [id], phase)
+    assert.equal(await fs.readFile(file('note.md'), 'utf8'), 'keep current memory', phase)
+    assert.equal(isMemoryEnabled(env), false, phase)
+  }
+})
+
+test('clear all removes damaged history with the memory and keeps the switch', async t => {
+  const { env, store, s, file, capture } = await fixture(t)
+  await fs.writeFile(file('note.md'), 'current memory')
+  await capture()
+  setMemoryEnabled(false, env)
+  await fs.writeFile(join(s.dir, 'manifests', 'damaged.json'), '{broken')
+  await fs.writeFile(join(s.dir, 'files', 'orphan-blob'), 'orphan')
+  assert.equal((await s.list()).partial, true)
+  const result = await s.clearAll()
+  assert.equal(result.ok, true, result.message)
+  assert.deepEqual((await fs.readdir(store.root)).sort(), ROOTS.map(root => root.path).sort())
+  for (const root of ROOTS) assert.equal(await fs.readFile(file(root.path), 'utf8'), '')
+  await assert.rejects(fs.stat(s.dir), { code: 'ENOENT' })
+  assert.equal(isMemoryEnabled(env), false)
+  assert.deepEqual((await s.list()).items, [])
+})
+
+test('whole restore mirrors the manifest and removes roots absent from the snapshot', async t => {
+  const { store, s, file, capture } = await fixture(t)
+  await fs.writeFile(file('notes.md'), 'old note')
+  await fs.unlink(file('identity.md'))
+  const id = await capture()
+  const manifest = (await s.list()).items.find(item => item.id === id)
+  await fs.writeFile(file('identity.md'), 'later identity')
+  await fs.writeFile(file('extra.md'), 'later extra')
+  await fs.writeFile(file('values.md'), '> Later summary\n\nlater values')
+  const beforeCurrent = store.snapshotFiles()
+  assert.equal(beforeCurrent.files.some(file => file.path === 'extra.md'), true)
+  const result = await s.restore(id)
+  assert.equal(result.ok, true, result.message)
+  const afterRestore = store.snapshotFiles()
+  assert.equal(afterRestore.ok, true)
+  assert.deepEqual(afterRestore.files.map(entry => entry.path), manifest.files.map(entry => entry.path))
+  assert.equal(afterRestore.files.some(entry => entry.path === 'identity.md'), false)
+  assert.equal(afterRestore.files.some(entry => entry.path === 'extra.md'), false)
+  assert.equal(afterRestore.files.find(entry => entry.path === 'notes.md').content, 'old note')
+  assert.equal(afterRestore.files.find(entry => entry.path === 'values.md').content, '')
+  await assert.rejects(fs.stat(file('identity.md')), { code: 'ENOENT' })
+  assert.equal(store.readActive('identity.md').error, 'not_found')
+  assert.equal(store.summary().roots.find(root => root.path === 'identity.md').issue, 'missing')
 })
 
 test('a syntactically valid but truncated manifest cannot clear the library or lose blobs',async t=>{
@@ -347,8 +412,19 @@ test('MT-09: raw backup bypasses index, preserves BOM and restores original byte
   const {env,store,s,file,capture}=await fixture(t)
   const original='\uFEFF---\r\nname: "Identity"\r\ndescription: "Office"\r\n\r\n现在到公司上班。\r\n'
   await fs.writeFile(file('identity.md'),original)
-  store._loadRootsForIndex=()=>assert.fail('snapshot must not parse roots')
-  const id=await capture()
+  await fs.mkdir(file('notes/deep'),{recursive:true})
+  await fs.writeFile(file('notes/a.md'),'child note')
+  await fs.writeFile(file('notes/deep/b.md'),'deep note')
+  const forbidden=name=>()=>{throw new Error('snapshot capture must not build presentation or index via '+name)}
+  store.summary=forbidden('summary')
+  store.readIndex=forbidden('readIndex')
+  store.readActive=forbidden('readActive')
+  const captured=await trackFileAccess(store.root,()=>capture())
+  const id=captured.value
+  assertSingleRawCollection(captured.access,{
+    directories:['','notes','notes/deep'],
+    files:[...ROOTS.map(root=>root.path),'notes/a.md','notes/deep/b.md'],
+  })
   await fs.writeFile(file('identity.md'),'only plain text')
   await fs.writeFile(file('values.md'),'keep this')
   assert.equal((await s.restore(id,{path:'identity.md'})).ok,true)
@@ -361,6 +437,33 @@ test('MT-09: raw backup bypasses index, preserves BOM and restores original byte
   assert.equal((await s.restore(id)).ok,true)
   assert.equal(await fs.readFile(file('identity.md'),'utf8'),original)
   assert.equal(await fs.readFile(file('values.md'),'utf8'),'')
+})
+
+test('formatting-only changes create a new raw snapshot and restore exact bytes', async t => {
+  const { store, s, file, capture } = await fixture(t)
+  const lf = '# 身份与处境\n\n> 通勤安排\n\n周五居家办公。\n'
+  const bomCrlf = '\uFEFF# 身份与处境\r\n\r\n> 通勤安排\r\n\r\n周五居家办公。\r\n'
+  await fs.writeFile(file('identity.md'), lf)
+  await fs.writeFile(file('values.md'), '> 其他摘要\n\n保持不动\n')
+  const lfIndex = store.readIndex()
+  const lfId = await capture()
+  await fs.writeFile(file('identity.md'), bomCrlf)
+  const crlfIndex = store.readIndex()
+  assert.equal(crlfIndex, lfIndex, 'formatting does not change the injected presentation')
+  const crlfId = await capture()
+  assert.notEqual(crlfId, lfId)
+  const items = (await s.list()).items
+  assert.equal(items.length, 2)
+  assert.equal(items.find(item => item.id === lfId).files.find(entry => entry.path === 'identity.md').sha256 ===
+    items.find(item => item.id === crlfId).files.find(entry => entry.path === 'identity.md').sha256, false)
+  assert.equal((await s.read(lfId, 'identity.md')).content, lf)
+  assert.equal((await s.read(crlfId, 'identity.md')).content, bomCrlf)
+  assert.equal((await s.restore(lfId, { path: 'identity.md' })).ok, true)
+  assert.equal(await fs.readFile(file('identity.md'), 'utf8'), lf)
+  assert.equal(await fs.readFile(file('values.md'), 'utf8'), '> 其他摘要\n\n保持不动\n')
+  assert.equal((await s.restore(crlfId, { path: 'identity.md' })).ok, true)
+  assert.equal(await fs.readFile(file('identity.md'), 'utf8'), bomCrlf)
+  assert.equal(await fs.readFile(file('values.md'), 'utf8'), '> 其他摘要\n\n保持不动\n')
 })
 
 test('MT-09: unreadable content does not hide healthy topics or publish a partial backup', async t=>{
@@ -394,20 +497,40 @@ test('MT-09: snapshot capacity is checked before publishing or replacing files',
 
 test('MT-10: derive state once from the raw inventory, including unchanged captures', async t=>{
   const {store,s,file}=await fixture(t)
-  const scan = store._scanState.bind(store)
-  const scans = []
-  store._scanState = options => { scans.push(options); return scan(options) }
-  const first = await s.capture()
+  await fs.mkdir(file('notes/deep'),{recursive:true})
+  await fs.writeFile(file('notes/a.md'),'child note')
+  await fs.writeFile(file('notes/deep/b.md'),'deep note')
+  const expected={
+    directories:['','notes','notes/deep'],
+    files:[...ROOTS.map(root=>root.path),'notes/a.md','notes/deep/b.md'],
+  }
+  const collect=store.snapshotFiles.bind(store)
+  let collections=0, rescans=0
+  store.snapshotFiles=(...args)=>{collections++; return collect(...args)}
+  const rescan=name=>()=>{rescans++; throw new Error('capture must not rescan the store via '+name)}
+  store.summary=rescan('summary')
+  store.readIndex=rescan('readIndex')
+  store.readActive=rescan('readActive')
+  const firstCapture = await trackFileAccess(store.root, () => s.capture())
+  const first = firstCapture.value
+  assert.equal(collections,1)
+  assertSingleRawCollection(firstCapture.access, expected)
   assert.equal(first.index.match(/\[Empty\]/g).length, 9)
-  const again = await s.capture()
+  const secondCapture = await trackFileAccess(store.root, () => s.capture())
+  const again = secondCapture.value
+  assert.equal(collections,2)
+  assertSingleRawCollection(secondCapture.access, expected)
   assert.equal(again.created, false)
   assert.equal(again.index, first.index)
   assert.deepEqual(Object.keys(again).sort(), ['created','id','index','ok'])
   await fs.writeFile(file('identity.md'), 'SECRET')
-  const after = await s.capture()
+  const thirdCapture = await trackFileAccess(store.root, () => s.capture())
+  const after = thirdCapture.value
+  assert.equal(collections,3)
+  assertSingleRawCollection(thirdCapture.access, expected)
   assert.match(after.index, /identity.md\) \[Has notes\]/)
   assert.doesNotMatch(after.index, /SECRET/)
-  assert.deepEqual(scans, [{raw:true},{raw:true},{raw:true}])
+  assert.equal(rescans,0)
 })
 
 test('MT-10 meter reads multiple DSH frames, counts nested tools once and rejects inconsistent totals', async t=>{
