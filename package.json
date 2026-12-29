@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-together",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Keep track of preferences and projects across chats. Review, correct, or delete memories at any time.",
   "type": "module",
   "private": false,
