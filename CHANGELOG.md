@@ -1,5 +1,9 @@
 # 一起记忆 · 更新记录
 
+## [0.6.2](https://github.com/ChosenEcho/memory-together/compare/v0.6.1...v0.6.2) - 2026-12-29
+
+- 新增对 DSH `0.4.0-rc.2` 的支持，继续支持 `0.4.0-rc.1`。
+
 ## 0.6.1
 
 - 本版采用 [MITNC-1.1（No Capture）](LICENSE) 许可证。
