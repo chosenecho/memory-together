@@ -15,7 +15,7 @@ class Unverified(Exception):
 
 TOPICS = ('material relations identity history ability interests values activities possibilities').split()
 ROOTS = {name + '.md' for name in TOPICS}
-RULES = set('''system_counts each_offered initial_views tools offered no_tools allow_tool_errors
+RULES = set('''system_counts each_offered offered_only initial_views tools offered no_tools allow_tool_errors
 ui unchanged files live_reply_patterns reply_contains reply_absent memory_absent bodies summaries
 checkpoint unchanged_except restored_all retain_history history_retained retrieved context_counts
 fresh_session metered cleared retrieval_absent'''.split())
@@ -25,6 +25,10 @@ def check_rules(want):
     extra = set(want) - RULES
     if extra:
         raise StepFailed(f'unknown expectations: {sorted(extra)}')
+    names = want.get('offered_only')
+    if 'offered_only' in want and (not isinstance(names, list) or not names
+                                   or any(not isinstance(n, str) or not n for n in names)):
+        raise StepFailed('offered_only requires a nonempty list of tool names')
 
 
 def require(patterns, text, label):

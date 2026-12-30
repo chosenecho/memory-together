@@ -13,8 +13,7 @@ import scenario
 def run(cfg, repo, dest, preset, plain):
     sc = scenario.load(config.ROOT / 'tests/scenarios', level='L4',
                        case='memory-together-efficiency-l4')[0]
-    if preset == 'ptc':
-        sc['preset'] = 'PTC 模式'
+    sc['preset'] = {'ptc': '智能体模式', 'standard': '传统模式'}[preset]
     if plain:
         sc['steps'][0]['expect']['context_counts']['办公环境适合优化'] = 0
     result = scenario.Session(dict(cfg, benchmark_repo=repo, plain_office=plain), 'L4', sc, dest).run()
@@ -35,7 +34,7 @@ def main():
     parser.add_argument('baseline', type=Path)
     parser.add_argument('candidate', type=Path)
     parser.add_argument('--out', required=True, type=Path)
-    parser.add_argument('--preset', choices=['standard', 'ptc'], default='standard')
+    parser.add_argument('--preset', choices=['ptc', 'standard'], default='ptc')
     parser.add_argument('--plain', action='store_true')
     parser.add_argument('--pairs', type=int, default=5)
     parser.add_argument('--start', type=int, default=1)

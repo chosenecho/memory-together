@@ -10,7 +10,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-DSH_PACKAGES = ['@deepseek-ai/dsh', '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-tools']
+DSH_PACKAGES = ['@deepseek-ai/dsh', '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-atomic-write']
 
 
 def _node_dist(version):

@@ -1,7 +1,7 @@
 // Host-contract tests for the Memory Together runtime plugin.
 //
 // The real runtime, MemoryStore and SnapshotStore run against a temporary
-// DSH_HOME. A small fake of the DSH rc.4 Host mirrors the pieces the runtime
+// DSH_HOME. A small fake of the Alpha Host mirrors the pieces the runtime
 // is allowed to use:
 //   - ctx.sandboxPolicy.resolve({ session }) and
 //     ctx.sandboxPolicy.registerWritableRoot(session, directory);
@@ -77,7 +77,7 @@ const canonicalRoot = store => realpathSync.native(store.root)
 const NATIVE_TOOLS = {
   standard: ['read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'bash', 'web_search', 'web_fetch'],
   chat: ['web_search', 'web_fetch', 'cua_run_code'],
-  ptc: ['run_code', 'read', 'write', 'edit', 'apply_patch', 'glob', 'grep'],
+  ptc: ['run_code'],
   minimal: ['bash', 'read_file', 'write_file'],
   cordis: ['read', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'cua_run_code'],
 }
@@ -801,6 +801,40 @@ test('first assembly awaits snapshot capture, injects guidance + absolute direct
   assertMemoryContext(fourth, store, { roots: rootsV2, description: DESC_V2, absent: [DESC_V1, BODY_V2, CHILD_V2] })
   assert.equal(snapshotManifests(store).length, 2)
   assert.equal(h.warnings.length, 0)
+})
+
+test('PTC nested writes hold the snapshot gate only for the inner execution and respect session grants', async t => {
+  const h = createRuntimeHost(t)
+  const store = new MemoryStore()
+  seedMemory(store)
+  await h.start()
+  const writable = h.makeAgent({ id: 'nested-ptc', preset: 'ptc', mode: 'workspace-write' })
+  const readonly = h.makeAgent({ id: 'nested-readonly', preset: 'ptc', mode: 'read-only' })
+  for (const current of [writable, readonly]) {
+    await h.emitCreated(current.agent)
+    h.beginTurn(current, 1)
+    await h.assemble(current)
+    assertNativeUntouched(current, ['run_code'])
+  }
+  const target = await h.ctx.fs.resolve(join(store.root, 'interests.md'))
+  const parent = { token: Symbol('program'), name: 'run_code', agent: writable.agent }
+  const snapshots = new SnapshotStore({ store })
+  await h.runTool(parent, async () => {
+    assert.deepEqual(h.sandbox.pluginRoots(writable.session), [canonicalRoot(store)])
+    assert.deepEqual(h.sandbox.pluginRoots(readonly.session), [])
+    for (const name of ['write', 'edit']) {
+      const child = { name, token: Symbol(name), agent: parent.agent, parent: { token: parent.token } }
+      await h.runTool(child, async () => {
+        await h.emitIntent(`fs/${name}-intent`, target, child)
+        assert.equal((await snapshots.capture()).error, 'busy')
+      })
+      assert.equal((await snapshots.capture()).ok, true)
+    }
+    setMemoryEnabled(false)
+    assert.deepEqual(h.sandbox.pluginRoots(writable.session), [])
+  })
+  h.emitAgentDisposed(writable)
+  assert.deepEqual(h.sandbox.pluginRoots(writable.session), [])
 })
 
 test('an omitted summary returns on the next turn when another topic frees space', async t => {

@@ -97,7 +97,8 @@ def run(temp, report, args):
         raise RuntimeError("Failed test process, see report")
 
     packed = json.loads(step("L2 npm pack", NPM, "pack", "--ignore-scripts", "--json",
-                             "--pack-destination", temp, capture=True))[0]
+                             "--pack-destination", temp, capture=True))
+    packed = packed[0] if isinstance(packed, list) else packed[PACKAGE]
     report["packageIntegrity"] = packed["integrity"]
     tarball = temp / packed["filename"]
     integrity = "sha512-" + base64.b64encode(hashlib.sha512(tarball.read_bytes()).digest()).decode()
