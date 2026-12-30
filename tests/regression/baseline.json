@@ -168,6 +168,7 @@
       "whole restore mirrors the manifest and removes roots absent from the snapshot"
     ],
     "runtime.test.mjs": [
+      "PTC nested writes hold the snapshot gate only for the inner execution and respect session grants",
       "an omitted summary returns on the next turn when another topic frees space",
       "expanding root bodies and child files leaves the complete memory context text and size unchanged",
       "failed release before failed capture, persistent=false",
@@ -235,6 +236,7 @@
       "Regression.test_metered_does_not_gate_functional_checks",
       "Regression.test_missing_restriction",
       "Regression.test_no_preloaded_photography_inference",
+      "Regression.test_real_code_source_not_matched_as_text",
       "Regression.test_relay",
       "Regression.test_remote_markdown_attempt_is_blocked_and_recorded",
       "Regression.test_repeated_question",
@@ -254,20 +256,20 @@
   },
   "testSources": {
     "client.test.mjs": "b5da740c65807fec90aaec4f54ff5d61b8e08d904c9b96dab8005c60eef0970a",
-    "integration.test.mjs": "005cfb6cf42f36061099e845a57b4a1c7f4009ea1113b92fb460e16aa5a2dd20",
+    "integration.test.mjs": "590a80a93a99ae325f12c7a2dc1a7ca5dbe8ecc7b6193562105b8a5134a3a76d",
     "memory-store.test.mjs": "cf5f77d316ffd27492d183965cffbe477d1fe8f35dcc1368a968ab50063062f6",
     "product-regression.test.mjs": "dc34a316ad0347bdf1a1899cb324300e1909bc10fb39e712c27795f067dbb1e2",
     "regression.test.mjs": "d9c1d2c52cfa6743010ea53c66231ada20f59cdf2ae0916abd43adee54c8745d",
-    "runtime.test.mjs": "4b367fdb23db54b940676aa0d0be8f22a1ca6e32afda50e34c9466d4d7917043",
+    "runtime.test.mjs": "56678fc7327bf71d8059abe32ea19aa36249bc7075dd0032f734d6d857009ff0",
     "settings.test.mjs": "48054dfbd2141dddb1c50592e1f1791b053a5f43724fb9f2d5bfd506fb101a57",
     "snapshots.test.mjs": "d5e79648b183a54206a6040f913835dfe3442a5c19167736afb4be6f2d19d78a",
     "tests/check-plugin.mjs": "c1c586921ba256045736ca1ac671a4f08f92c7aebebe4126f71e1b55cc23dc68",
     "tests/helpers/file-access.mjs": "30351bd17c101c2539d64531ed34ebc0b811f22bfe73d7cd2c74369375b1fb88",
     "tests/product/library.mjs": "e4accd1197bb398a496a410c69cbe94f7efde26dfa6fdbdc0ef571d740689efd",
     "tests/product/page.mjs": "a7795181793fdbb32ed083464e8e9e813463cc8b468bfd58bade5f778e8e4dbb",
-    "tests/regression/checks.py": "d6485857579025b9904f5ed6174dee813afdca732d01cf9a9647ceaf4b8e2dbd",
+    "tests/regression/checks.py": "cc92770195710eee7b56b477c46ae55b31af88cab61c4168898ba0a6a70d7898",
     "tests/regression/client.mjs": "5ac0c005f98685af65c190c8240ccd89bde1a8d895288a9127434e41ec10ed3b",
     "tests/regression/server.mjs": "c35fb327c16c3b17584f771ada81f98797cbee8f9e9a64908f367d05716dd76d",
-    "tests/test_regressions.py": "1110b1154854f1a8a609c42bda157101517a7a718c9b726689cdae9772bf7f47"
+    "tests/test_regressions.py": "ebcd706bb28d501cdaf726c0448151949f4cd83019105d53fc73af2327ac9988"
   }
 }

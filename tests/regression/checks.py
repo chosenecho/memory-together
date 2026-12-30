@@ -18,6 +18,10 @@ def catalog(value, path=""):
 
 def verify_package(source, installed):
     pkg = json.loads((installed / "package.json").read_text(encoding="utf8"))
+    if pkg["engines"]["dsh"] != "0.4.1-alpha.1" or pkg["peerDependencies"] != {
+        "@deepseek-ai/dsh-atomic-write": "0.4.1-alpha.1"
+    }:
+        raise ValueError("Alpha compatibility must be pinned to the verified host and atomic-write versions")
     exports = pkg["exports"]
     patch = pkg["dsh"]["bundle"]["patch"]
     registrations = [entry["name"] for group in yaml.safe_load((installed / patch).read_bytes())

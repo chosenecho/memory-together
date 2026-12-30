@@ -1038,7 +1038,7 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   assert.equal(pkg.files.includes('integration.test.mjs'), false)
   assert.equal(pkg.files.includes('memory-tools.mjs'), false)
   assert.equal(pkg.files.includes('docs/product-design.md'), false, 'superseded product design must not enter the published package')
-  assert.equal(pkg.engines.dsh, '>=0.4.0-rc.1 <=0.4.0-rc.2')
+  assert.equal(pkg.engines.dsh, '0.4.1-alpha.1')
   assert.deepEqual(pkg.peerDependencies, { '@deepseek-ai/dsh-atomic-write': pkg.engines.dsh })
 
   const clientSource = readFileSync(new URL('client.js', rootUrl), 'utf8')
@@ -1106,12 +1106,11 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
     assert.ok(standard.includes(label), `standard scenario should cover ${label}`)
   }
 
-  // chat / minimal / cordis: official personas stay intact without a chat
+  // chat / minimal: official personas stay intact without a chat
   // allowlist rewrite or any memory tool registration.
   const personaScenarios = [
     ['memory-together-chat.yaml', '聊天模式', '该助手为DeepSeek，由深度求索公司创造。'],
     ['memory-together-minimal.yaml', '极简模式', 'You are a helpful software engineer assistant.'],
-    ['memory-together-cordis.yaml', '创造模式', 'You help the user customize DeepSeek Harness itself.'],
   ]
   for (const [file, preset, officialPersona] of personaScenarios) {
     const text = scenarios[file]
@@ -1121,17 +1120,32 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
     assert.doesNotMatch(text, /^\s*offered:\s*\[.*memory/i, file)
   }
   assert.match(scenarios['memory-together-chat.yaml'], /^\s*offered: \[web_fetch\]$/m)
+  const alias = scenarios['memory-together-cordis.yaml']
+  assert.match(alias, /^preset: cordis$/m)
+  assert.ok(alias.includes('"You help the user customize DeepSeek Harness itself.": 0'))
+  assert.match(alias, /^\s*offered: \[read, write\]$/m)
 
   // ptc: native file tools are reached through the standard programmatic
-  // `tools` binding; there is no memory-specific tool API.
+  // `tools` binding; Alpha omits them from the outer model tool list.
   const ptc = scenarios['memory-together-ptc.yaml']
   assert.match(ptc, /^covers: \[MT-08\]$/m)
-  assert.match(ptc, /^preset: PTC 模式$/m)
+  assert.doesNotMatch(ptc, /^preset:/m, 'Alpha selects its PTC default without opening the legacy selector')
   assert.match(ptc, /^\s*- tool: run_code$/m)
-  assert.match(ptc, /^\s*offered: \[run_code\]$/m)
-  assert.ok(ptc.includes('tools.read('))
-  assert.ok(ptc.includes('tools.write('))
+  const offered = [...ptc.matchAll(/^\s*offered:([^\n]*)\n((?:[ \t]+-[^\n]*\n?)*)/gm)]
+  assert.equal(offered.length, 3)
+  for (const match of offered) {
+    assert.equal(match[1].trim(), '')
+    assert.deepEqual(match[2].split('\n').filter(Boolean).map(line => line.replace(/^\s*-\s*/, '')), ['run_code'])
+  }
+  for (const [index, step] of ptc.split(/^\s*- say:/m).slice(1).entries()) {
+    const source = step.split(/^\s+tools:/m)[0].split('code: |')[1].split(/\n\s+files:/)[0]
+    const code = source.split('\n').filter(line => /inspect\(result\)|await tools\.|^const result =|\}\)/.test(line)).join('\n')
+    assert.match(code, index === 1 ? /await tools\.write\(/ : /await tools\.read\(/, 'each fixture actually calls the expected native file tool')
+    assert.match(code, /inspect\(result\)/, 'native result, not a script literal, must be returned')
+    assert.doesNotMatch(code, /Updated file|Piano practice notes\.|"Piano|Piano practice notes/, 'fixture cannot forge file content or native results')
+  }
   assert.equal(ptc.includes('tools.memory_'), false)
+  assert.match(scenarios['memory-together-standard.yaml'], /^preset: 传统模式$/m)
 })
 
 test('M-B invalid persisted switch blocks startup context and grants until explicit recovery',async t=>{

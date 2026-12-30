@@ -3,7 +3,7 @@ level: L3
 title: Memory Together 在官方 PTC 模式通过程序内原生文件工具读取和更新记忆
 plugins: [memory-together]
 covers: [MT-08]
-preset: PTC 模式
+# The default must come from Alpha's host configuration, not a selector or fixture override.
 steps:
   - say: 请通过程序读取我的兴趣记忆文件。
     script:
@@ -15,7 +15,8 @@ steps:
             inspect(result);
     expect:
       system_counts: {"You are a coding agent": 1, "你是「一起探索」的智能伙伴": 0}
-      offered: [run_code]
+      offered:
+        - run_code
       tools:
         - name: run_code
   - say: 更新兴趣记忆的摘要和正文。
@@ -30,7 +31,8 @@ steps:
             });
             inspect(result);
     expect:
-      offered: [run_code]
+      offered:
+        - run_code
       files:
         ../../../.dsh/memory-together/memory/interests.md:
           contains: ['Piano practice notes.', 'Learns piano on Wednesdays.']
@@ -43,7 +45,8 @@ steps:
             const result = await tools.read({ file_path: "../../../.dsh/memory-together/memory/interests.md" });
             inspect(result);
     expect:
-      offered: [run_code]
+      offered:
+        - run_code
       tools:
         - name: run_code
           result_contains: ['Piano practice notes.', 'Learns piano on Wednesdays.']

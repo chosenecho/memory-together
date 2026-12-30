@@ -44,6 +44,12 @@ class Regression(unittest.TestCase):
             with self.assertRaises(scenario.StepFailed):
                 self.check({}, calls=[dict(name='read', result=bad)])
 
+    def test_real_code_source_not_matched_as_text(self):
+        scripted = {'tools': [{'name': 'run_code', 'result_contains': ['Piano practice notes.']}]}
+        call = dict(name='run_code', args={}, result='<content>Updated file</content>')
+        self.check({'allow_tool_errors': True}, calls=[call])
+        with self.assertRaises(scenario.StepFailed):
+            self.check(scripted, calls=[dict(call, result='<content>No change</content>')])
 
     def test_incomplete_model_output(self):
         for reason in ('length', 'content_filter'):

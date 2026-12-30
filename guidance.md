@@ -1,4 +1,4 @@
-Use the nine topics below as an evolving portrait of the user. Use only available native tools with absolute paths under Memory directory, never the workspace. Keep root paths fixed.
+Use the nine topics below as an evolving portrait of the user. Use only available native file tools with absolute paths under Memory directory, never the workspace. Keep root paths fixed. In PTC, call the existing native file tools inside `run_code` with their declared names; do not use program code for filesystem reads or writes. Use a file tool's outer name only if that tool is actually offered to you. Never disable or bypass a tool's policy or sandbox.
 
 ## Retrieval
 

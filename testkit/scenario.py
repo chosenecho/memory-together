@@ -109,7 +109,7 @@ class Session:
                   'mocked': self.mode == 'scripted', 'status': 'pass', 'reason': None, 'steps': [], 'pageerrors': []}
         self.out.mkdir(parents=True, exist_ok=True)
         model = ModelServer(self.cfg, self.mode)
-        result.update(preset=sc.get('preset', 'standard'), platform='web')
+        result.update(preset=sc.get('preset', 'ptc'), platform='web')
         host = Host(
             self.cfg,
             self.out / 'host',
@@ -120,6 +120,7 @@ class Session:
         try:
             host.prepare()
             import runtime
+            self._configure_preset(host)
             package = runtime.dsh_bin(self.cfg).parents[1] / 'package.json'
             result['dsh'] = json.loads(package.read_text('utf8'))['version']
             host.start()
@@ -188,14 +189,23 @@ class Session:
             page.wait_for_timeout(300)
         else:
             raise StepFailed('host page did not reach a session with the default workspace')
-        self._select_preset(page)
 
-    def _select_preset(self, page):
-        preset = self.scenario.get('preset')
-        if preset:
-            page.get_by_role('button', name='标准模式').first.click()
-            page.get_by_role('menuitem', name=re.compile(re.escape(preset))).first.click()
-            expect(page.get_by_role('button', name=re.compile(re.escape(preset.split(' · ')[0])))).to_be_visible(timeout=5000)
+    def _configure_preset(self, host):
+        preset = self.scenario.get('preset', '智能体模式')
+        if preset == '智能体模式':
+            return  # Exercise the unmodified Web default without a mode picker.
+        key = {'传统模式': 'standard', '聊天模式': 'chat', '极简模式': 'minimal', 'cordis': 'cordis'}[preset]
+        config = {'default': key, 'legacyEnabled': key in ('standard', 'cordis')}
+        with (host.profile / 'cordis.patch.yml').open('a', encoding='utf8') as patch:
+            patch.write('- id: agent-preset-registry\n  config: ' + json.dumps(config) + '\n')
+            if key == 'minimal':
+                # Keep the pinned host's plugin list, including the platform-specific !!js tags.
+                source = host.profile / 'node_modules/@deepseek-ai/dsh-web-app/presets/minimal.patch.yml'
+                _, marker, body = source.read_text('utf8').partition('      config:\n')
+                hidden = '        availability: hidden\n'
+                if not marker or body.count(hidden) != 1 or not body.startswith('        id: minimal\n'):
+                    raise StepFailed('review the pinned minimal declaration')
+                patch.write('- id: preset-minimal\n  config:\n' + body.replace(hidden, '') + '\n')
 
     def _step(self, page, host, model, index, step):
         start = time.monotonic()
@@ -277,7 +287,6 @@ class Session:
                 raise StepFailed('new_session action must be true')
             page.get_by_role('button', name=re.compile('新建会话|New Session|New session')).first.click()
             expect(page.get_by_role('textbox', name=re.compile('描述你想要构建'))).to_be_visible()
-            self._select_preset(page)
             self.fresh = True
         elif 'new_workspace' in action:
             if not self.fresh or action['new_workspace'] is not True:
