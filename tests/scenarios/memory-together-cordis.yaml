@@ -1,11 +1,12 @@
 id: memory-together-cordis
 level: L3
-title: Memory Together 在官方创造模式保留官方角色
+title: 旧 cordis 别名由宿主解析为传统模式，不再注入创造角色
 plugins: [memory-together]
 covers: [MT-08]
-preset: 创造模式
+preset: cordis
 steps:
   - say: 你好，请简单打个招呼。
     expect:
-      system_counts: {"You are a coding agent": 1, "You help the user customize DeepSeek Harness itself.": 1, "你是「一起探索」的智能伙伴": 0}
+      system_counts: {"You are a coding agent": 1, "You help the user customize DeepSeek Harness itself.": 0, "你是「一起探索」的智能伙伴": 0}
+      offered: [read, write]
       no_tools: true

@@ -3,6 +3,7 @@ level: L3
 title: Memory Together 设置页验收当前记忆、搜索、历史快照与恢复
 plugins: [memory-together]
 covers: [MT-06, MT-07]
+preset: 传统模式
 no_remote_requests: true
 steps:
   - say: 先记录第一版钢琴练习。
@@ -251,7 +252,7 @@ steps:
         ../../../.dsh/memory-together/memory/interests/after.md:
           exists: false
   - do:
-      - {press: Escape}
+      - {click: {role: button, name: 返回当前记忆, exact: false}}
       - {click: {role: switch, name: 长期记忆}}
       - {wait: 700}
     expect:

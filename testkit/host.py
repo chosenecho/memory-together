@@ -40,7 +40,8 @@ def pack(cfg, repo, dest):
     out.mkdir(exist_ok=True)
     done = subprocess.run([str(runtime.npm_bin(cfg)), 'pack', '--json', '--ignore-scripts', '--pack-destination', str(out)],
                           cwd=repo, capture_output=True, text=True, env=runtime.node_env(cfg), check=True)
-    info = json.loads(done.stdout)[0]
+    packed = json.loads(done.stdout)
+    info = packed[0] if isinstance(packed, list) else packed[dest.name]
     archive = out / info['filename']
     digest = base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode('ascii')
     if info['integrity'] != 'sha512-' + digest:
@@ -126,6 +127,9 @@ class Host:
             contextWindow: {m["context_window"]}
             maxTokens: {m["max_tokens"]}
             input: [text, image]
+- id: working-directory
+  config:
+    defaultDirectory: {json.dumps(str(self.work))}
 - id: working-directory-context
   disabled: true
 - id: session-title-llm
@@ -161,7 +165,7 @@ class Host:
         # directory picker. Local Windows profiles otherwise open an OS dialog.
         env['SSH_TTY'] = 'tt-headless'
         command = [str(runtime.node_bin(self.cfg)), '--require', str(KIT / 'loopback.cjs'), str(runtime.dsh_bin(self.cfg)),
-                   'web', '--no-open', '--host', '127.0.0.1', '--port', str(port)]
+                   '--profile', 'web', '--no-open', '--host', '127.0.0.1', '--port', str(port)]
         flags = subprocess.CREATE_NEW_PROCESS_GROUP if platform.system() == 'Windows' else 0
         self.log_handle = self.log.open('w', encoding='utf8')
         self.proc = subprocess.Popen(command, cwd=self.work, env=env, stdout=self.log_handle,

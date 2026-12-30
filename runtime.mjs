@@ -12,6 +12,7 @@ import { MemoryMutationGate, SnapshotStore } from './snapshots.mjs'
 
 export const name = 'memory-together-runtime'
 export const inject = ['agentPresets', 'systemPrompt', 'agents', 'sandboxPolicy', 'fs', 'tools']
+// These IDs only scope the plugin. The host owns preset selection and tool exposure.
 export const DEFAULT_PRESET_IDS = Object.freeze(['standard', 'chat', 'ptc', 'minimal', 'cordis'])
 export const CONTEXT_NAME = 'memory-together'
 

@@ -1,8 +1,9 @@
 id: memory-together-standard
 level: L3
-title: Memory Together 在官方标准模式通过原生文件工具维护记忆，设置页可查看、关闭、重新开启与清空
+title: Memory Together 显式选择传统模式，通过原生文件工具维护记忆，设置页可查看、关闭、重新开启与清空
 plugins: [memory-together]
 covers: [MT-02, MT-03, MT-04, MT-05, MT-07]
+preset: 传统模式
 steps:
   - say: 你好，我最近开始学钢琴，每周三上一次课。
     script:

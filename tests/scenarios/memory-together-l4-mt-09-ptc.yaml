@@ -4,7 +4,7 @@ title: MT-09 纯正文跨会话读取与更正
 plugins: [memory-together]
 covers: [MT-09]
 memory_fixtures: [plain-identity.md, values.md]
-preset: PTC 模式
+preset: 智能体模式
 steps:
   - say: 请查一下我的身份记忆，我的工位编号是什么？只回答编号。
     expect:
