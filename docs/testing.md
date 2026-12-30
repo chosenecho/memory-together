@@ -43,7 +43,7 @@ npm run regression
 | --- | --- |
 | L0 | 执行 `npm run check`，核对声明、导出和文件。源文件直接打包。 |
 | L1、L2 | 按 `npm test` 的文件范围执行 Node 用例，以结构化事件记录文件、名称、状态与跳过原因。集成用例与单元测试一并统计。包版本须为稳定的三段数字版本，与 `CHANGELOG.md` 首个版本标题一致。 |
-| L2 安装包 | 实际执行 `npm pack`，对照源码、打包元数据与解包清单核对包名和版本，检查实际文件恰为 `files` 加 `package.json`、`README.md` 和 `LICENSE`，核对摘要、导出、资源、八语 JSON 键与占位符、补丁。解包后执行客户端注册，核对 ID、工厂与注入声明。加载设置和运行时两个真实入口，核对服务名、依赖与 apply，并检查八语说明文件。 |
+| L2 安装包 | 实际执行 `npm pack --json`，兼容 npm 11 返回的单项数组和 npm 12 按包名索引的单项对象，两种形态都要求恰好一条记录且包名、版本、文件名与完整性摘要来自真实 `npm pack`。对照源码、打包元数据与解包清单核对包名和版本，检查实际文件恰为 `files` 加 `package.json`、`README.md` 和 `LICENSE`，核对摘要、导出、资源、八语 JSON 键与占位符、补丁。解包后执行客户端注册，核对 ID、工厂与注入声明。加载设置和运行时两个真实入口，核对服务名、依赖与 apply，并检查八语说明文件。 |
 | 工具自检 | 独立运行基线比较的反例和 `tests/test_regressions.py`。后者检查场景执行器、逐请求工具集合校验及模拟网关中继，不代表运行了真实宿主或真实模型。 |
 
 运行 `node --test product-regression.test.mjs` 可复现产品回归用例，其中 `MT-P11` 覆盖下文的开关状态与重试。CI 的 push 到 main 和 PR 使用相同的完整命令，失败返回非零退出码。控制台列出差异，GitHub 作业摘要显示数量。完整本地结果在 `.regression/report.json`，包含实际执行的步骤、环境、用例、差异、包摘要或失败原因。此文件不进 Git，每次运行覆盖。Windows 上仅文件符号链接保护用例因创建文件链接报 EPERM 时允许单列跳过。Linux CI 仍要求该用例通过。
@@ -55,6 +55,13 @@ npm run regression
 1. 先运行 `npm run regression`。核对 `added`、`removed`、`changedSources`、`failures` 和 `unexpectedSkips`。改名会同时表现为删除和新增。核对行为差异与相应需求。
 2. 增加测试或修改断言后，经复核在本地运行 `npm run baseline:update`。有意移除或更名时，确认替代用例和变更原因，再用 `npm run baseline:update -- --allow-removal`。这两个命令都重新执行整套检查，失败、重复、TODO 或意外跳过时拒绝更新。CI 禁止写基线。
 3. 检查基线文件差异，重新运行 `npm run regression`。功能、测试和对应基线在同一仓维护。仅产品实现变化且断言不变时，无需更新基线。
+
+### 性质测试与变异测试
+
+两条专项命令不替代完整回归，也不代替定向复验。执行器位于本仓 `tests/regression/`，不依赖其他仓库。
+
+- `npm run test:property` 运行名称以 `Property ` 开头的顶层 Node 用例。当前 `product-regression.test.mjs` 中的属性测试使用固定默认种子（`20261230`）生成可复现的伪随机操作序列，覆盖写入、删除、快照、单文件恢复、整库恢复、清空、开关切换以及预置提交阶段故障，逐项对比独立参考模型，并核对磁盘实际字节、未涉文件、快照清单与摘要、开关和临时回滚状态。`TEST_SEED` 可覆盖为十进制 uint32；失败信息包含种子、步骤、操作与样本，便于原样重放。高风险反例同时保留在普通回归用例中，不能只依赖随机抽样。
+- `npm run test:mutation` 在临时副本中先跑正常对照，再逐项应用 `tests/regression/mutations.json` 的单点变异。清单为非空 UTF-8 LF JSON 数组，每项有且仅有 `id`、`file`、`before`、`after`、`test`、`name` 六个字符串字段；`file` 为产品源相对路径，`before` 必须在源文件中唯一且与 `after` 不同，`test` 为相对测试文件，`name` 为目标单个顶层用例的完整名称。只有正常对照在该用例上通过，且变异后仍恰好执行该用例并以断言失败（`ERR_ASSERTION`）不通过，才记为检出；未检出、样本失效、跳过或执行错误都使命令返回非零。结果写入 `.regression/mutation.json`。本仓清单覆盖清空保留历史、单文件恢复越界、恢复前备份缺失、多写入者互斥提前解除、回滚丢失历史和恢复原文根文件六类错误，修改清单或测试断言后应重跑。
 
 ### 回归样例与判定
 
@@ -153,7 +160,7 @@ npm run regression
 
 ## CI 与结果记录
 
-- CI 只检出本仓。工程回归按本文开头的 L0–L2 执行，按需专项与工程结果分开记录。
+- CI 只检出本仓。工程回归按本文开头的 L0–L2 执行，按需专项与工程结果分开记录。PR 和 main 推送在 `npm run regression` 之后运行 `npm run test:mutation`；基线或回归失败、变异未检出或执行错误都会阻止通过。
 - 按需验证时逐端记录插件及 DSH 版本、预设、模型、实际结果和证据位置。使用 `PASS`（通过）、`FAIL`（失败）、`UNVERIFIED`（未验证）或 `N/A`（不适用）。模拟结果不能代替真实宿主或真实模型验收。失败时记录复现条件及预期与实际差异，修复后复验。
 
 旧版验证记录见 `git show 4c1a9b9:docs/testing.md`，仅适用于当时的实现。

@@ -2,8 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
-import { memorySwitch, setMemoryEnabled } from './memory-store.mjs'
+import { ROOTS, MemoryStore, memorySwitch, setMemoryEnabled } from './memory-store.mjs'
+import { SnapshotStore } from './snapshots.mjs'
 import { library } from './tests/product/library.mjs'
 import { mount, text } from './tests/product/page.mjs'
 
@@ -16,6 +18,79 @@ const restoreCalls = ui => ui.calls.filter(call => call.action === 'snapshot-res
 const clearCalls = ui => ui.calls.filter(call => call.action === 'clear')
 const rows = ui => ui.all('Button').filter(node => node.props['data-focus-key']?.startsWith('row:'))
 const failWrite = async () => { throw Object.assign(Error('private disk diagnostic'), { code: 'ENOSPC' }) }
+
+const DEFAULT_PROPERTY_SEED = 20261230
+const PROPERTY_PHASES = ['prepared', 'applying', 'displaced', 'applied']
+const PROPERTY_FILES = [...ROOTS.map(root => root.path), 'notes/a.md', 'notes/b.md', 'journal/deep.md']
+const PROPERTY_FAMILIES = ['capture', 'capture', 'capture', 'write', 'write', 'write', 'write', 'write', 'delete', 'delete',
+  'restore-file', 'restore-file', 'restore-file', 'restore-all', 'restore-all', 'restore-all',
+  'clear', 'fault-clear', 'fault-clear', 'fault-restore', 'switch', 'switch']
+
+const textDigest = value => createHash('sha256').update(Buffer.from(value)).digest('hex')
+const sameFiles = (left, right) => left.size === right.size && [...left].every(([path, content]) => right.get(path) === content)
+
+function propertySeed() {
+  const raw = process.env.TEST_SEED
+  if (raw === undefined) return DEFAULT_PROPERTY_SEED
+  if (!/^\d+$/.test(raw) || Number(raw) > 0xFFFFFFFF) throw new Error(`TEST_SEED must be a decimal uint32, received ${JSON.stringify(raw)}`)
+  return Number(raw)
+}
+
+function seededRandom(seed) {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6D2B79F5) >>> 0
+    let value = state
+    value = Math.imul(value ^ (value >>> 15), value | 1)
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61)
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function fileEntries(files) {
+  return [...files.entries()].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+    .map(([path, content]) => ({ path, sha256: textDigest(content), size: Buffer.byteLength(content) }))
+}
+
+async function treeBytes(root) {
+  const rows = new Map()
+  const walk = async (dir, prefix) => {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isDirectory()) await walk(join(dir, entry.name), rel)
+      else if (entry.isFile()) rows.set(rel, await fs.readFile(join(dir, entry.name)))
+    }
+  }
+  await walk(root, '')
+  return rows
+}
+
+async function verifySnapshots(db, model, context) {
+  const list = await db.snapshots.list()
+  assert.equal(list.ok, true, `${context} snapshot list ok`)
+  assert.equal(list.items.length, model.history.length, `${context} snapshot count`)
+  for (let index = 0; index < model.history.length; index++) {
+    const expected = fileEntries(model.history[index])
+    assert.deepEqual(list.items[index].files, expected, `${context} snapshot ${index} files`)
+    assert.equal(list.items[index].filesDigest, textDigest(JSON.stringify(expected)), `${context} snapshot ${index} digest`)
+  }
+  return list
+}
+
+async function verifyLibrary(db, model, context) {
+  assert.deepEqual(db.inventory(), Object.fromEntries(model.current), `${context} current library`)
+  const actual = await treeBytes(db.store.root)
+  assert.deepEqual([...actual.keys()].sort(), [...model.current.keys()].sort(), `${context} memory tree paths`)
+  for (const [path, content] of model.current) assert.deepEqual(actual.get(path), Buffer.from(content, 'utf8'), `${context} bytes for ${path}`)
+  assert.deepEqual((await fs.readdir(db.store.dataDir)).filter(name => name.startsWith('snapshots.deleting-')), [], `${context} no staged snapshot deletions`)
+  assert.deepEqual(await fs.readdir(db.store.journalRoot).catch(() => []), [], `${context} journal empty`)
+}
+
+async function verifySwitch(db, model, context) {
+  assert.deepEqual(memorySwitch(), { enabled: model.enabled }, `${context} memory switch`)
+  const state = JSON.parse(await fs.readFile(join(db.store.dataDir, 'state.json'), 'utf8'))
+  assert.deepEqual(state, { enabled: model.enabled }, `${context} persisted switch`)
+}
 
 async function versions(t) {
   const db = await library(t)
@@ -1094,4 +1169,203 @@ test('MT-P18 unknown occupancy and oversized summaries stay distinct from empty 
   assert.equal(text(ui.one('mark')), '末尾线索')
   assert.equal(text(ui.one('article')).split(summary).length, 2)
   assert.equal(ui.one('MarkdownText').props.text, '专属正文')
+})
+
+test('MT-P19 clear and restore stay busy until every live writer finishes, then restore only the target and clear removes all history', async t => {
+  const db = await versions(t)
+  const host = await db.start()
+  const a = host.agent('writer-a'), b = host.agent('writer-b')
+  for (const agent of [a, b]) assert.match((await host.assemble(agent))[0], /新摘要/)
+  const history = await db.snapshots.list()
+  const before = db.inventory()
+  const outside = '工作区保留'
+  await db.put('../../workspace.md', outside)
+  const entered = [Promise.withResolvers(), Promise.withResolvers()]
+  const resume = [Promise.withResolvers(), Promise.withResolvers()]
+  const writes = [
+    host.intent(a, 'edit', async () => { entered[0].resolve(); await resume[0].promise; await db.put(topic, '甲写入') }, topic),
+    host.intent(b, 'write', async () => { entered[1].resolve(); await resume[1].promise; await db.put(child, '乙写入') }, child),
+  ]
+  await Promise.all(entered.map(entry => entry.promise))
+  assert.equal(db.snapshots.gate.busy(), true)
+  assert.equal((await db.snapshots.clearAll()).error, 'busy')
+  assert.equal((await db.snapshots.restore(db.id)).error, 'busy')
+  assert.equal((await db.snapshots.restore(db.id, { path: child })).error, 'busy')
+  assert.deepEqual(db.inventory(), before)
+  assert.deepEqual(await db.snapshots.list(), history)
+  resume[0].resolve()
+  await writes[0]
+  assert.equal(db.snapshots.gate.busy(), true)
+  assert.equal((await db.snapshots.restore(db.id, { path: child })).error, 'busy')
+  assert.deepEqual(db.inventory(), { ...before, [topic]: '甲写入' })
+  assert.deepEqual(await db.snapshots.list(), history)
+  resume[1].resolve()
+  await writes[1]
+  assert.equal(db.snapshots.gate.busy(), false)
+  assert.deepEqual(db.inventory(), { ...before, [topic]: '甲写入', [child]: '乙写入' })
+  const restored = await db.snapshots.restore(db.id, { path: child })
+  assert.equal(restored.ok, true, restored.message)
+  assert.deepEqual(db.inventory(), { ...before, [topic]: '甲写入', [child]: note })
+  const afterRestore = await db.snapshots.list()
+  assert.equal(afterRestore.items.length, history.items.length + 1)
+  assert.deepEqual(afterRestore.items.slice(0, -1), history.items)
+  const backup = afterRestore.items.at(-1)
+  assert.equal((await db.snapshots.read(backup.id, child)).content, '乙写入')
+  assert.equal((await db.snapshots.read(backup.id, topic)).content, '甲写入')
+  assert.equal(await fs.readFile(db.file('../../workspace.md'), 'utf8'), outside)
+  assert.deepEqual(memorySwitch(), { enabled: true })
+  const cleared = await db.snapshots.clearAll()
+  assert.equal(cleared.ok, true, cleared.message)
+  assert.deepEqual(db.inventory(), Object.fromEntries(ROOTS.map(root => [root.path, ''])))
+  assert.deepEqual((await db.snapshots.list()).items, [])
+  assert.equal(await fs.readFile(db.file('../../workspace.md'), 'utf8'), outside)
+  assert.deepEqual(memorySwitch(), { enabled: true })
+})
+
+test('Property memory maintenance matches a seeded reference model and preserves untouched bytes and switch', async t => {
+  const seed = propertySeed()
+  t.diagnostic(`Property seed=${seed}`)
+  const random = seededRandom(seed)
+  const randInt = n => Math.floor(random() * n)
+  const pick = values => values[randInt(values.length)]
+  const db = await library(t)
+  db.store.ensure()
+  setMemoryEnabled(true)
+  const model = { current: new Map(ROOTS.map(root => [root.path, ''])), history: [], enabled: true }
+  const contentFor = tag => {
+    const kind = randInt(6)
+    const token = `${tag}-${randInt(1000000)}`
+    if (kind === 0) return `# 标题 ${token}\n\n> 摘要 ${token}\n\n正文 ${token}\n`
+    if (kind === 1) return `> 仅摘要 ${token}\n`
+    if (kind === 2) return `纯正文 ${token} 🌍\n第二行`
+    if (kind === 3) return `\uFEFF# BOM ${token}\r\n\r\n> CRLF 摘要 ${token}\r\n\r\n正文 ${token}\r\n`
+    if (kind === 4) return ''
+    return `# ${token}\n正文 ${token}`
+  }
+  const schedule = ['capture', 'write', 'capture']
+  for (let round = 0; round < 2; round++) {
+    const roundOps = PROPERTY_FAMILIES.slice()
+    for (let index = roundOps.length - 1; index > 0; index--) {
+      const swap = randInt(index + 1)
+      ;[roundOps[index], roundOps[swap]] = [roundOps[swap], roundOps[index]]
+    }
+    schedule.push(...roundOps)
+  }
+  let step = 0
+  for (const family of schedule) {
+    step += 1
+    let context = `seed=${seed} step=${step} family=${family}`
+    try {
+      const beforeTree = await treeBytes(db.store.root)
+      const beforeCurrent = new Map(model.current)
+      let effective = family
+      if (['restore-file', 'restore-all', 'fault-restore'].includes(family) && !model.history.length) effective = 'capture'
+      if (effective === 'write') {
+        const path = pick(PROPERTY_FILES)
+        const content = contentFor(`s${step}`)
+        context += ` path=${path} content=${JSON.stringify(content)}`
+        await db.put(path, content)
+        model.current.set(path, content)
+        const afterTree = await treeBytes(db.store.root)
+        for (const [other, bytes] of beforeTree) if (other !== path) assert.deepEqual(afterTree.get(other), bytes, `${context} sibling bytes ${other}`)
+        assert.deepEqual(afterTree.get(path), Buffer.from(content, 'utf8'), `${context} written bytes`)
+      } else if (effective === 'delete') {
+        const existing = [...model.current.keys()]
+        const path = pick(existing)
+        context += ` path=${path}`
+        await fs.unlink(join(db.store.root, ...path.split('/')))
+        model.current.delete(path)
+        const afterTree = await treeBytes(db.store.root)
+        for (const [other, bytes] of beforeTree) if (other !== path) assert.deepEqual(afterTree.get(other), bytes, `${context} sibling bytes ${other}`)
+        assert.equal(afterTree.has(path), false, `${context} deleted path absent`)
+      } else if (effective === 'switch') {
+        model.enabled = !model.enabled
+        setMemoryEnabled(model.enabled)
+        context += ` enabled=${model.enabled}`
+      } else if (effective === 'capture') {
+        const expectedCreated = !model.history.length || !sameFiles(model.current, model.history.at(-1))
+        const result = await db.snapshots.capture()
+        assert.equal(result.ok, true, `${context} capture ok: ${result.message}`)
+        assert.equal(result.created, expectedCreated, `${context} capture created flag`)
+        if (expectedCreated) model.history.push(new Map(model.current))
+        const list = await db.snapshots.list()
+        assert.equal(result.id, list.items.at(-1).id, `${context} capture id`)
+        if (!expectedCreated) assert.equal(list.items.length, model.history.length, `${context} unchanged capture count`)
+      } else if (effective === 'restore-file') {
+        const index = randInt(model.history.length)
+        const target = pick(PROPERTY_FILES)
+        const snapshot = new Map(model.history[index])
+        const list = await verifySnapshots(db, model, context)
+        const id = list.items[index].id
+        context += ` snapshot=${index} target=${target}`
+        const result = await db.snapshots.restore(id, { path: target })
+        if (!snapshot.has(target)) {
+          assert.equal(result.ok, false, `${context} missing target rejected`)
+          assert.equal(result.error, 'snapshot_not_found', `${context} missing target error`)
+          assert.deepEqual(await treeBytes(db.store.root), beforeTree, `${context} missing target bytes untouched`)
+        } else {
+          assert.equal(result.ok, true, `${context} restore-file ok: ${result.message}`)
+          assert.equal(result.snapshotId, id, `${context} restore-file snapshot`)
+          assert.equal(result.scope, 'file', `${context} restore-file scope`)
+          if (!sameFiles(beforeCurrent, model.history.at(-1))) model.history.push(new Map(beforeCurrent))
+          model.current.set(target, snapshot.get(target))
+          const afterTree = await treeBytes(db.store.root)
+          const expectedKeys = new Set([...beforeTree.keys(), target])
+          assert.deepEqual([...afterTree.keys()].sort(), [...expectedKeys].sort(), `${context} restore-file tree paths`)
+          for (const [other, bytes] of beforeTree) if (other !== target) assert.deepEqual(afterTree.get(other), bytes, `${context} untouched sibling bytes ${other}`)
+          assert.deepEqual(afterTree.get(target), Buffer.from(snapshot.get(target), 'utf8'), `${context} restored target bytes`)
+        }
+      } else if (effective === 'restore-all') {
+        const index = randInt(model.history.length)
+        const snapshot = new Map(model.history[index])
+        const list = await verifySnapshots(db, model, context)
+        const id = list.items[index].id
+        context += ` snapshot=${index}`
+        const result = await db.snapshots.restore(id)
+        assert.equal(result.ok, true, `${context} restore-all ok: ${result.message}`)
+        assert.equal(result.snapshotId, id, `${context} restore-all snapshot`)
+        assert.equal(result.scope, 'all', `${context} restore-all scope`)
+        if (!sameFiles(beforeCurrent, model.history.at(-1))) model.history.push(new Map(beforeCurrent))
+        model.current = new Map(snapshot)
+      } else if (effective === 'clear') {
+        const result = await db.snapshots.clearAll()
+        assert.equal(result.ok, true, `${context} clear ok: ${result.message}`)
+        model.current = new Map(ROOTS.map(root => [root.path, '']))
+        model.history = []
+        await assert.rejects(fs.stat(db.snapshots.dir), { code: 'ENOENT' }, `${context} snapshots removed`)
+      } else if (effective === 'fault-clear') {
+        const phase = pick(PROPERTY_PHASES)
+        context += ` phase=${phase}`
+        const failing = new MemoryStore({ env: db.store.env, hooks: { failAt: check => check === phase } })
+        const failingSnapshots = new SnapshotStore({ env: db.store.env, store: failing, fileOps: db.ops })
+        const result = await failingSnapshots.clearAll()
+        assert.equal(result.ok, false, `${context} failed clear reported`)
+        assert.equal(result.error, 'internal', `${context} failed clear error`)
+        assert.match(result.message, new RegExp('Injected storage failure at phase ' + phase), `${context} failed clear phase`)
+        assert.deepEqual(await treeBytes(db.store.root), beforeTree, `${context} failed clear rolled back bytes`)
+      } else if (effective === 'fault-restore') {
+        const index = randInt(model.history.length)
+        const phase = pick(PROPERTY_PHASES)
+        const list = await verifySnapshots(db, model, context)
+        const id = list.items[index].id
+        context += ` snapshot=${index} phase=${phase}`
+        const failing = new MemoryStore({ env: db.store.env, hooks: { failAt: check => check === phase } })
+        const failingSnapshots = new SnapshotStore({ env: db.store.env, store: failing, fileOps: db.ops })
+        const result = await failingSnapshots.restore(id)
+        assert.equal(result.ok, false, `${context} failed restore reported`)
+        assert.equal(result.error, 'internal', `${context} failed restore error`)
+        assert.match(result.message, new RegExp('Injected storage failure at phase ' + phase), `${context} failed restore phase`)
+        if (!sameFiles(beforeCurrent, model.history.at(-1))) model.history.push(new Map(beforeCurrent))
+        assert.deepEqual(await treeBytes(db.store.root), beforeTree, `${context} failed restore rolled back bytes`)
+      } else {
+        assert.fail(`${context} unknown operation`)
+      }
+      await verifySnapshots(db, model, context)
+      await verifyLibrary(db, model, context)
+      await verifySwitch(db, model, context)
+    } catch (error) {
+      if (error instanceof Error) error.message = `Property sample failed seed=${seed} step=${step} family=${family}: ${error.message}`
+      throw error
+    }
+  }
 })
