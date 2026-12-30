@@ -124,6 +124,8 @@
       "MT-P16 in-flight restore blocks memory intents but allows unrelated workspace edits",
       "MT-P17 plain Markdown restore survives fresh runtime and settings reads without reviving an old summary",
       "MT-P18 unknown occupancy and oversized summaries stay distinct from empty topics in settings",
+      "MT-P19 clear and restore stay busy until every live writer finishes, then restore only the target and clear removes all history",
+      "Property memory maintenance matches a seeded reference model and preserves untouched bytes and switch",
       "settings search uses visible topic names while recall retains its index"
     ],
     "regression.test.mjs": [
@@ -150,6 +152,7 @@
       "failed backup leaves missing root absent true identity.md",
       "failed backup leaves missing root absent true undefined",
       "failed clear rolls back current memory and history at every write phase",
+      "failed whole restore rolls back current memory and keeps pre-restore history at every commit phase, then retry restores the manifest",
       "formatting-only changes create a new raw snapshot and restore exact bytes",
       "interrupted clear recovers history and memory together at applying",
       "interrupted clear recovers history and memory together at committed",
@@ -256,8 +259,8 @@
     "client.test.mjs": "b5da740c65807fec90aaec4f54ff5d61b8e08d904c9b96dab8005c60eef0970a",
     "integration.test.mjs": "005cfb6cf42f36061099e845a57b4a1c7f4009ea1113b92fb460e16aa5a2dd20",
     "memory-store.test.mjs": "cf5f77d316ffd27492d183965cffbe477d1fe8f35dcc1368a968ab50063062f6",
-    "product-regression.test.mjs": "dc34a316ad0347bdf1a1899cb324300e1909bc10fb39e712c27795f067dbb1e2",
-    "regression.test.mjs": "d9c1d2c52cfa6743010ea53c66231ada20f59cdf2ae0916abd43adee54c8745d",
+    "product-regression.test.mjs": "6daba63d2c8575e35b24df02d1798b6737aa9f5e3f9803d5d8b9ccb1a7072898",
+    "regression.test.mjs": "138b0c98eab7cf33d018a0b2151e4007517205e0da6e24e5eea8254c85a54adf",
     "runtime.test.mjs": "4b367fdb23db54b940676aa0d0be8f22a1ca6e32afda50e34c9466d4d7917043",
     "settings.test.mjs": "48054dfbd2141dddb1c50592e1f1791b053a5f43724fb9f2d5bfd506fb101a57",
     "snapshots.test.mjs": "d5e79648b183a54206a6040f913835dfe3442a5c19167736afb4be6f2d19d78a",
@@ -267,7 +270,14 @@
     "tests/product/page.mjs": "a7795181793fdbb32ed083464e8e9e813463cc8b468bfd58bade5f778e8e4dbb",
     "tests/regression/checks.py": "d6485857579025b9904f5ed6174dee813afdca732d01cf9a9647ceaf4b8e2dbd",
     "tests/regression/client.mjs": "5ac0c005f98685af65c190c8240ccd89bde1a8d895288a9127434e41ec10ed3b",
+    "tests/regression/compare.py": "981ade11d6f6916dd63e946af593cea9c058f65f2c8fb7a237336158f5af14cb",
+    "tests/regression/mutations.json": "41442c996eb6bcef0f86dc4d3ccd8c89fdbb4d4739d51c12a649d2480229351b",
+    "tests/regression/probes.py": "ec6f7a81bf15428ac88539207b6d453ceb8826e1d76de091d783caee900a2d05",
+    "tests/regression/python_cases.py": "fbe13893e870831a3ac78fcafdc2bd5daea59ded94c15c290b3060dd1bb605be",
+    "tests/regression/reporter.mjs": "1272c4368ea60c34184a74b87c5a4265eea1caf0f5bb17850f15044cdba514fc",
+    "tests/regression/run.py": "6ed59738d3e5a34cef29396196d0a7a13552d5b9f87633317791216e5a27a268",
     "tests/regression/server.mjs": "c35fb327c16c3b17584f771ada81f98797cbee8f9e9a64908f367d05716dd76d",
+    "tests/regression/test_compare.py": "02a678c158f8fb220b4021a76c186414fc0967f3aa9af325dd44b27bc920863d",
     "tests/test_regressions.py": "1110b1154854f1a8a609c42bda157101517a7a718c9b726689cdae9772bf7f47"
   }
 }

@@ -8,6 +8,19 @@ import {MemoryStore,ROOTS,setMemoryEnabled,isMemoryEnabled} from './memory-store
 import {SnapshotStore} from './snapshots.mjs'
 import {assertSingleRawCollection,trackFileAccess} from './tests/helpers/file-access.mjs'
 
+async function treeFiles(root) {
+  const rows=new Map()
+  const walk=async(dir,prefix)=>{
+    for(const entry of await fs.readdir(dir,{withFileTypes:true})){
+      const rel=prefix?`${prefix}/${entry.name}`:entry.name
+      if(entry.isDirectory()) await walk(join(dir,entry.name),rel)
+      else if(entry.isFile()) rows.set(rel,await fs.readFile(join(dir,entry.name)))
+    }
+  }
+  await walk(root,'')
+  return rows
+}
+
 async function fixture(t, options={}) {
   const env={DSH_HOME:await fs.mkdtemp(join(tmpdir(),'memory-review-'))}
   t.after(()=>fs.rm(env.DSH_HOME,{recursive:true,force:true}))
@@ -562,4 +575,50 @@ test('MT-10 meter reads multiple DSH frames, counts nested tools once and reject
   const m=JSON.parse(await fs.readFile(join(dir,'metrics.json')))
   assert.deepEqual([m.requests,m.reads,m.empty,m.total,m.cached,m.written],[2,1,1,23,5,2])
   assert.notEqual((await run(28)).status,0)
+})
+
+test('failed whole restore rolls back current memory and keeps pre-restore history at every commit phase, then retry restores the manifest', async t => {
+  for (const phase of ['prepared','applying','displaced','applied']) {
+    const { env, store, ops, s, file, capture } = await fixture(t)
+    const historyRaw = '# 旧安排\r\n\r\n> 旧摘要\r\n\r\n旧正文\r\n'
+    const historyBytes = Buffer.concat([Buffer.from('\uFEFF','utf8'),Buffer.from(historyRaw,'utf8')])
+    await fs.writeFile(file('identity.md'),historyBytes)
+    await fs.mkdir(file('notes'),{recursive:true})
+    await fs.writeFile(file('notes/a.md'),'旧笔记')
+    const id = await capture()
+    const original = (await s.list()).items.find(item=>item.id===id)
+    assert.ok(original,phase)
+    const currentRaw = '# 新安排\n\n> 新摘要\n\n新正文\n'
+    await fs.writeFile(file('identity.md'),currentRaw)
+    await fs.writeFile(file('notes/a.md'),'新笔记')
+    await fs.writeFile(file('extra.md'),'后来新增')
+    await fs.writeFile(file('values.md'),'> 其他摘要\n\n其他正文')
+    await fs.unlink(file('history.md'))
+    const beforeBytes = await treeFiles(store.root)
+    const beforeHistory = (await s.list()).items
+    assert.equal(beforeHistory.length,1,phase)
+    const failing = new MemoryStore({ env, hooks: { failAt: step=>step===phase } })
+    const failingSnapshots = new SnapshotStore({ env, store: failing, fileOps: ops })
+    const result = await failingSnapshots.restore(id)
+    assert.equal(result.ok,false,phase)
+    assert.equal(result.error,'internal',phase)
+    assert.match(result.message,new RegExp('Injected storage failure at phase '+phase),phase)
+    const afterFailure = (await s.list()).items
+    assert.equal(afterFailure.length,beforeHistory.length+1,phase)
+    assert.deepEqual(afterFailure.slice(0,-1),beforeHistory,phase)
+    const backup = afterFailure.at(-1)
+    assert.equal((await s.read(backup.id,'identity.md')).content,currentRaw,phase)
+    assert.equal((await s.read(backup.id,'notes/a.md')).content,'新笔记',phase)
+    assert.equal((await s.read(backup.id,'extra.md')).content,'后来新增',phase)
+    assert.equal((await s.read(backup.id,'history.md')).error,'snapshot_not_found',phase)
+    assert.equal((await s.read(id,'identity.md')).content,'\uFEFF'+historyRaw,phase)
+    assert.deepEqual(await treeFiles(store.root),beforeBytes,phase)
+    assert.deepEqual(await fs.readdir(store.journalRoot).catch(()=>[]),[],phase)
+    const retried = await s.restore(id)
+    assert.equal(retried.ok,true,retried.message)
+    const expected = new Map()
+    for (const entry of original.files) expected.set(entry.path,Buffer.from((await s.read(id,entry.path)).content,'utf8'))
+    assert.deepEqual(await treeFiles(store.root),expected,phase)
+    assert.deepEqual((await s.list()).items,afterFailure,phase)
+  }
 })

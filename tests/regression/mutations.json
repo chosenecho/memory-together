@@ -1,0 +1,50 @@
+[
+  {
+    "id": "clear-keeps-history",
+    "file": "memory-store.mjs",
+    "before": "return this.clearAll({ history: true })",
+    "after": "return this.clearAll()",
+    "test": "product-regression.test.mjs",
+    "name": "Property memory maintenance matches a seeded reference model and preserves untouched bytes and switch"
+  },
+  {
+    "id": "restore-file-scope",
+    "file": "snapshots.mjs",
+    "before": "if (filePath && f.path !== filePath) continue",
+    "after": "if (false) continue",
+    "test": "product-regression.test.mjs",
+    "name": "MT-P19 clear and restore stay busy until every live writer finishes, then restore only the target and clear removes all history"
+  },
+  {
+    "id": "pre-restore-backup",
+    "file": "snapshots.mjs",
+    "before": "current = await this.captureUnlocked(o, true)",
+    "after": "current = { ok: true, files: filesOf(await this.store.snapshotFiles()) }",
+    "test": "regression.test.mjs",
+    "name": "failed whole restore rolls back current memory and keeps pre-restore history at every commit phase, then retry restores the manifest"
+  },
+  {
+    "id": "gate-multi-writer",
+    "file": "snapshots.mjs",
+    "before": "if (writers.size === 0) activeNativeWriters.delete(this.key)",
+    "after": "activeNativeWriters.delete(this.key)",
+    "test": "product-regression.test.mjs",
+    "name": "MT-P19 clear and restore stay busy until every live writer finishes, then restore only the target and clear removes all history"
+  },
+  {
+    "id": "rollback-history",
+    "file": "memory-store.mjs",
+    "before": "if (lstatOrNull(history)) renameSync(history, path.join(this.dataDir, 'snapshots'))",
+    "after": "if (false) renameSync(history, path.join(this.dataDir, 'snapshots'))",
+    "test": "regression.test.mjs",
+    "name": "failed clear rolls back current memory and history at every write phase"
+  },
+  {
+    "id": "restore-raw-roots",
+    "file": "memory-store.mjs",
+    "before": "if (snapshot) draft.rawRoots = roots",
+    "after": "if (snapshot) draft.rawRoots = new Map()",
+    "test": "regression.test.mjs",
+    "name": "failed whole restore rolls back current memory and keeps pre-restore history at every commit phase, then retry restores the manifest"
+  }
+]

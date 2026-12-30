@@ -1,6 +1,6 @@
 # 一起记忆 · 产品回归覆盖
 
-范围为 [PRD](PRD.md)、[架构设计](architecture.md) 与 [设置界面](ui-design.md) 的工程断言。执行入口、两个验证入口和分层见[测试规范](testing.md)。表中英文文件名省略 `.test.mjs`，括号内为可搜索的用例名片段。P01–P18 对应 [product-regression.test.mjs](../product-regression.test.mjs) 中的 `MT-Pxx`，同一编号按场景展开。
+范围为 [PRD](PRD.md)、[架构设计](architecture.md) 与 [设置界面](ui-design.md) 的工程断言。执行入口、两个验证入口和分层见[测试规范](testing.md)。表中英文文件名省略 `.test.mjs`，括号内为可搜索的用例名片段。P01–P19 对应 [product-regression.test.mjs](../product-regression.test.mjs) 中的 `MT-Pxx`，同一编号按场景展开。`Property memory maintenance...` 是按种子运行的性质测试；单点变异清单见 [tests/regression/mutations.json](../tests/regression/mutations.json)，命令与判定见[测试规范](testing.md#性质测试与变异测试)。
 
 新增用例用 Node.js 24 执行对应测试文件，例如 `node --test product-regression.test.mjs` 或 `node --test regression.test.mjs runtime.test.mjs client.test.mjs`；`npm test` 运行全部 `*.test.mjs`。[存储夹具](../tests/product/library.mjs)使用临时库、真实设置路由、运行时、文件和快照，替代宿主事件、授权登记、文件锁与原子写接口。[页面夹具](../tests/product/page.mjs)加载原始客户端，调用注册页的事件与副作用，检查组件参数、请求和回读结果。断言以需求行为和应保持不变的状态为准，不绑定私有方法名或代码书写形式。以下是覆盖清单，每次执行结果以当次报告为准。
 
@@ -13,6 +13,9 @@
 | 缺标题或摘要不撤销权限；缺失主题保留路径并标缺失 | runtime（`removing title and summary keeps the turn grant usable...`）在轮内去掉标题和摘要后核对原授权仍有效、下一轮生成 `Has notes` 索引且旧摘要消失；runtime（`missing topics stay Missing...`）核对缺失根文件在注入索引中标 `Missing`，其他主题摘要仍在，重建后下一轮恢复。 | 把去标题/摘要当成失败、撤销授权、省略缺失主题或误标空白都会失败。 |
 | 单文件与整库恢复按清单精确执行，不联动改写 | regression（`whole restore mirrors the manifest`）在快照后重建缺失主题并新增笔记，整库恢复后这些内容移除、清单逐项一致且缺失状态重现；product P08 / P15 核对空白主题只清根文件、同名路径按精确路径恢复；regression（`M-C`）核对无关文件字节与文件标识不变；product P17 核对恢复后新运行时与设置重读。 | 整库恢复与当前库合并、单文件恢复波及目录或其他摘要、依赖缓存旧摘要都会失败。 |
 | 清空前备份、失败回滚与损坏历史边界 | regression（`failed clear rolls back memory and history at every write phase`、`interrupted clear recovers history and memory together at prepared/applying/displaced/committed`）覆盖清空各阶段失败/崩溃后当前记忆与快照成对回滚或完成；regression（`clear all removes damaged history with the memory and keeps the switch`）确认损坏清单和孤儿副本不阻止永久清空，且开关保持；product P09 / P10 核对忙碌保护、备份失败、确认后在开关两态下的清空结果。 | 某一阶段只回滚记忆或只回滚快照、损坏历史阻止清空、清空后残留清单/副本或误改开关都会失败。 |
+| 整库恢复提交失败回滚与重试 | regression（`failed whole restore rolls back current memory and keeps pre-restore history at every commit phase, then retry restores the manifest`）在 prepared/applying/displaced/applied 四阶段注入存储失败：恢复前变化已写入备份历史，当前库和未涉文件字节不变、缺失主题保持缺失、无残留 journal；重试后按清单精确还原 BOM/CRLF 原文并保留备份。product（`Property memory maintenance...`）在随机序列中同样核对恢复行为、恢复前备份和故障回滚。 | 恢复失败后改坏目标或兄弟文件、丢失恢复前备份、重试不按原文清单还原、留下半应用目录或 journal，或把缺失主题补空都会失败。 |
+| 多写入者并发与恢复/清空边界 | product P19 在两个真实运行时写入意图同时未完成时核对：单个写入者结束不解锁，清空、整库恢复和单文件恢复持续返回忙碌且不改变库与历史；两者都结束后单文件恢复只改目标、保留其他文件与工作区外文件、新增恢复前备份；随后清空删除当前内容与全部历史并保持开关。 | 任一写入者未结束时提前放行清空或恢复、单文件恢复联动其他文件、恢复前不备份、清空漏删内容/历史或误改开关与工作区外文件都会失败。 |
+| 可复现性质测试与变异样本 | product（`Property memory maintenance matches a seeded reference model and preserves untouched bytes and switch`）用默认种子 20261230，`TEST_SEED` 覆盖为十进制 uint32，伪随机序列覆盖写入、删除、快照去重、单文件/整库恢复、开关切换、清空和各阶段故障注入，以独立参考模型核对实际字节、未涉文件、快照清单与摘要。`npm run test:mutation` 在临时副本对 6 条单点变异校验正常对照与断言失败（`ERR_ASSERTION`）。 | 未涉文件字节变化、恢复/清空结果偏离参考模型、未变化仍新增快照、故障回滚或历史不一致、种子不可复现，或变异样本未按指定断言失败都会阻止通过。 |
 
 ## PRD
 
@@ -23,7 +26,7 @@
 | 减少无效检索 | memory-store（`MT-10`、`recall search`）覆盖空白、关联、未归属、断链、预算与搜索；runtime（`turn preparation uses the captured index`）核对复用一次采集；regression（`MT-10: derive state once`）核对无新增快照时仍派生状态且不全库重扫。 | P06、P13、P18 验证未知不判空、未归属可搜、分页变化可恢复、超预算摘要仍能检索。模型选读、批量调用、缓存命中与耗时的真实模型对照仅作按需诊断，不设验收阈值。 |
 | 提示词设计 | client（`guidance respects`）检查指引内容；integration（`native memory files`）与 runtime（`first assembly`）检查首次组装的指引、目录、索引及同轮复用。 | P01、P04、P17 核对失败轮和旧轮不注入，后续轮次仅使用有效内容。指引简练度与模型遵从性不作质量验收。 |
 | 快照与恢复 · 日常备份 | snapshots（`capture deduplicates`、`atomic writes`、`content-addressed`）覆盖去重、损坏副本修复与占用；regression（`precise retention`、`M-A`、`same millisecond`、`formatting-only changes`）核对分级边界、引用保护、内容/排版变化与原文保存；integration（`snapshot failure`）覆盖清单写失败。 | P01 对副本写失败核对同轮并发、其他会话、历史不变和下轮回读。P02 验证迟到的成功备份不能恢复已撤销的授权。runtime（`removing title and summary`）核对仅排版/元数据变化也进入下一轮快照与索引，原授权可用。 |
-| 快照与恢复 · 恢复及清空 | snapshots（`disabled file`、`gate`、`invalid ids`、`manifests reject`）与 regression（`failed backup`、`late disk edit`、`failed clear rolls back`、`interrupted clear`、`whole restore mirrors`、`clear all removes damaged history`）覆盖开关矩阵、备份失败、并发修改、清单精确还原、日志恢复、失败回滚和损坏历史下的清空；runtime（`pre-maintenance turn`、`live grant reconciles`）核对并发与缓存失效。 | P03、P04、P16 覆盖备份中新增或删除、关闭时仍有写入、维护中与完成后的写入隔离及新轮恢复。P07–P10、P14、P15、P17 从界面核对 MT-06、MT-09 的恢复范围、原文、备份与清空结果。真实宿主中的跨进程锁、断电恢复和 OS 级文件系统语义未在 L0–L2 覆盖。 |
+| 快照与恢复 · 恢复及清空 | snapshots（`disabled file`、`gate`、`invalid ids`、`manifests reject`）与 regression（`failed backup`、`late disk edit`、`failed clear rolls back`、`interrupted clear`、`whole restore mirrors`、`clear all removes damaged history`、`failed whole restore rolls back`）覆盖开关矩阵、备份失败、并发修改、清单精确还原、日志恢复、恢复/清空失败回滚和损坏历史下的清空；product（`Property memory maintenance...`）补充带种子的恢复、清空与故障组合；runtime（`pre-maintenance turn`、`live grant reconciles`）核对并发与缓存失效。 | P03、P04、P16 覆盖备份中新增或删除、关闭时仍有写入、维护中与完成后的写入隔离及新轮恢复。P07–P10、P14、P15、P17 从界面核对 MT-06、MT-09 的恢复范围、原文、备份与清空结果；P19 核对多写入者结束前不提前放行清空/恢复、单文件恢复不牵连非目标，以及清空后的历史与开关状态。真实宿主中的跨进程锁、断电恢复和 OS 级文件系统语义未在 L0–L2 覆盖。 |
 
 ## 设置界面
 
