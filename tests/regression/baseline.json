@@ -227,6 +227,7 @@
       "Regression.test_cross_workspace",
       "Regression.test_disabled_clear",
       "Regression.test_empty_tool_evidence",
+      "Regression.test_exact_offered_tools",
       "Regression.test_history_loss",
       "Regression.test_incomplete_model_output",
       "Regression.test_inventory",
@@ -270,6 +271,6 @@
     "tests/regression/checks.py": "cc92770195710eee7b56b477c46ae55b31af88cab61c4168898ba0a6a70d7898",
     "tests/regression/client.mjs": "5ac0c005f98685af65c190c8240ccd89bde1a8d895288a9127434e41ec10ed3b",
     "tests/regression/server.mjs": "c35fb327c16c3b17584f771ada81f98797cbee8f9e9a64908f367d05716dd76d",
-    "tests/test_regressions.py": "ebcd706bb28d501cdaf726c0448151949f4cd83019105d53fc73af2327ac9988"
+    "tests/test_regressions.py": "ccd7d400f54ff148b2d80c64c7868e5670105273198e6e434bafc3abafeba968"
   }
 }

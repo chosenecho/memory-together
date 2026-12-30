@@ -39,7 +39,7 @@ def load(folder, case=None, level=None):
         for step in data['steps']:
             check_rules(step.get('expect', {}))
             if data['level'] == 'L4' and ('allowed_tools' in data or 'script' in step
-                    or set(step.get('expect', {})) & {'tools', 'no_tools', 'offered', 'each_offered'}):
+                    or set(step.get('expect', {})) & {'tools', 'no_tools', 'offered', 'each_offered', 'offered_only'}):
                 raise ValueError(f'restricted real-model scenario: {path}')
         found.append(data)
     return found
@@ -343,7 +343,7 @@ class Session:
                 for key, count in want['context_counts'].items():
                     if request['context'][key] != count:
                         raise StepFailed(f'context mismatch for {key!r}: {request["context"][key]}')
-        if 'system_counts' in want or 'each_offered' in want or 'initial_views' in want:
+        if 'system_counts' in want or 'each_offered' in want or 'offered_only' in want or 'initial_views' in want:
             if not requests:
                 raise StepFailed('no agent request with tools')
             if not set(want.get('initial_views', [])).issubset(requests[0]['views']):
@@ -354,6 +354,13 @@ class Session:
                 missing = set(want.get('each_offered', [])) - set(request['tools'])
                 if missing:
                     raise StepFailed(f'missing at step {request["step"]}: {sorted(missing)}')
+                if 'offered_only' in want:
+                    expected = set(want['offered_only'])
+                    actual = set(request['tools'])
+                    missing, extra = sorted(expected - actual), sorted(actual - expected)
+                    if missing or extra:
+                        raise StepFailed(f'step {record.get("index")} request {request["step"]}: '
+                                         f'missing {missing}, extra {extra}')
         if want.get('tools'):
             missing = match_in_order(want['tools'], calls)
             if missing:

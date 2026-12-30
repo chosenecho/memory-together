@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'testkit'))
 import scenario
 import model
-from evidence import ROOTS
+from evidence import ROOTS, check_rules
 
 
 class Regression(unittest.TestCase):
@@ -56,6 +56,37 @@ class Regression(unittest.TestCase):
             server = SimpleNamespace(errors=[])
             self.assertTrue(scenario.ModelServer._gateway_error(server, {'choices':[{'finish_reason':reason}]}))
             self.assertTrue(server.errors)
+
+    def test_exact_offered_tools(self):
+        session = scenario.Session({}, 'L3', {}, self.home)
+
+        def check(requests, **want):
+            record = {'requests': requests, 'tool_calls': [], 'index': 1}
+            offered = {name for req in requests for name in req['tools']}
+            server = SimpleNamespace(last_reply='', offered={1: offered}, turn=1)
+            session._check(self.page, self.host, server, record, want, {})
+
+        requests = [{'step': i, 'tools': ['run_code'], 'views': []} for i in (1, 3, 4)]
+        check(requests, offered_only=['run_code'])
+        requests[1]['tools'] = ['run_code', 'write']
+        check(requests, offered=['run_code'], each_offered=['run_code'])
+        with self.assertRaisesRegex(scenario.StepFailed,
+                                    r"^step 1 request 3: missing \[\], extra \['write'\]$"):
+            check(requests, offered_only=['run_code'])
+        requests[1]['tools'] = ['write']
+        with self.assertRaisesRegex(scenario.StepFailed,
+                                    r"^step 1 request 3: missing \['run_code'\], extra \['write'\]$"):
+            check(requests, offered_only=['run_code'])
+        for bad in ([], [{'step': 1, 'tools': []}]):
+            with self.subTest(requests=bad), self.assertRaisesRegex(scenario.StepFailed, 'no agent request'):
+                check(bad, offered_only=['run_code'])
+        for spec in ([], 'run_code', ['', 'run_code']):
+            with self.subTest(spec=spec), self.assertRaisesRegex(scenario.StepFailed, 'nonempty list'):
+                check_rules({'offered_only': spec})
+        ptc = next(c for c in scenario.load(self.folder, level='L3') if c['id'] == 'memory-together-ptc')
+        standard = next(c for c in scenario.load(self.folder, level='L3') if c['id'] == 'memory-together-standard')
+        self.assertEqual([s['expect']['offered_only'] for s in ptc['steps']], [['run_code']] * 3)
+        self.assertTrue(all('offered_only' not in s.get('expect', {}) for s in standard['steps']))
 
 
     def test_live_paraphrases(self):

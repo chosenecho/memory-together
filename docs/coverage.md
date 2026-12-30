@@ -13,6 +13,7 @@
 | 缺标题或摘要不撤销权限；缺失主题保留路径并标缺失 | runtime（`removing title and summary keeps the turn grant usable...`）在轮内去掉标题和摘要后核对原授权仍有效、下一轮生成 `Has notes` 索引且旧摘要消失；runtime（`missing topics stay Missing...`）核对缺失根文件在注入索引中标 `Missing`，其他主题摘要仍在，重建后下一轮恢复。 | 把去标题/摘要当成失败、撤销授权、省略缺失主题或误标空白都会失败。 |
 | 单文件与整库恢复按清单精确执行，不联动改写 | regression（`whole restore mirrors the manifest`）在快照后重建缺失主题并新增笔记，整库恢复后这些内容移除、清单逐项一致且缺失状态重现；product P08 / P15 核对空白主题只清根文件、同名路径按精确路径恢复；regression（`M-C`）核对无关文件字节与文件标识不变；product P17 核对恢复后新运行时与设置重读。 | 整库恢复与当前库合并、单文件恢复波及目录或其他摘要、依赖缓存旧摘要都会失败。 |
 | 清空前备份、失败回滚与损坏历史边界 | regression（`failed clear rolls back memory and history at every write phase`、`interrupted clear recovers history and memory together at prepared/applying/displaced/committed`）覆盖清空各阶段失败/崩溃后当前记忆与快照成对回滚或完成；regression（`clear all removes damaged history with the memory and keeps the switch`）确认损坏清单和孤儿副本不阻止永久清空，且开关保持；product P09 / P10 核对忙碌保护、备份失败、确认后在开关两态下的清空结果。 | 某一阶段只回滚记忆或只回滚快照、损坏历史阻止清空、清空后残留清单/副本或误改开关都会失败。 |
+| 默认 PTC 逐请求工具集合与既有包含检查 | 隔离宿主 `memory-together-ptc` 的读取、写入和回读场景逐请求指定 `offered_only: [run_code]`，并保留包含检查、文件内容与程序内回读断言；`memory-together-standard` 保留原有包含判断。`tests/test_regressions.py` 用既有请求快照覆盖请求间差异、缺失/多出工具和缺请求，并用额外 `write` 反例定位请求。 | 同轮并集含 `run_code`、某次漏掉 `run_code`、或任何请求额外暴露顶层 `write` 都会使精确集合断言失败；未启用该断言的场景仍沿用包含判断。 |
 
 ## PRD
 

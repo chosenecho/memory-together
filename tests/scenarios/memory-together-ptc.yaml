@@ -15,6 +15,7 @@ steps:
             inspect(result);
     expect:
       system_counts: {"You are a coding agent": 1, "你是「一起探索」的智能伙伴": 0}
+      offered_only: [run_code]
       offered:
         - run_code
       tools:
@@ -31,6 +32,7 @@ steps:
             });
             inspect(result);
     expect:
+      offered_only: [run_code]
       offered:
         - run_code
       files:
@@ -45,6 +47,7 @@ steps:
             const result = await tools.read({ file_path: "../../../.dsh/memory-together/memory/interests.md" });
             inspect(result);
     expect:
+      offered_only: [run_code]
       offered:
         - run_code
       tools:
