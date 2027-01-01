@@ -264,7 +264,7 @@
     "memory-store.test.mjs": "cf5f77d316ffd27492d183965cffbe477d1fe8f35dcc1368a968ab50063062f6",
     "product-regression.test.mjs": "6daba63d2c8575e35b24df02d1798b6737aa9f5e3f9803d5d8b9ccb1a7072898",
     "regression.test.mjs": "138b0c98eab7cf33d018a0b2151e4007517205e0da6e24e5eea8254c85a54adf",
-    "runtime.test.mjs": "f36931be91d0ed7441d5470011863c24fd27189b7d52e4a80029484913d65e0d",
+    "runtime.test.mjs": "c45948b2d397a2fdeb622e871f07db3fb0535ef57a6f563dd56924a1d7ddd0de",
     "settings.test.mjs": "48054dfbd2141dddb1c50592e1f1791b053a5f43724fb9f2d5bfd506fb101a57",
     "snapshots.test.mjs": "d5e79648b183a54206a6040f913835dfe3442a5c19167736afb4be6f2d19d78a",
     "tests/check-plugin.mjs": "c1c586921ba256045736ca1ac671a4f08f92c7aebebe4126f71e1b55cc23dc68",

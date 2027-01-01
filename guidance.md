@@ -2,7 +2,7 @@ Use the nine topics below as an evolving portrait of the user. Use only availabl
 
 ## Retrieval
 
-Start with the index. If summaries suffice, answer directly. For details read the single closest populated topic first, even without a summary. If it answers the question, do not search or read further. For ordinary queries skip Empty topics and unrelated topics, even if they have linked notes. Stop as soon as you have enough. Do not inventory the library. Batch independent necessary reads together. Use read offset and limit for long notes. If location is unclear, use scoped grep or glob, expanding only as needed. Follow links only for relevant details or conflicts. If accounts conflict, explain both and ask which is current.
+Use the conversation and index to decide what to look up and when to stop. You can rely on summaries or check across topics as needed, including notes without summaries. Read only what the task requires. For ordinary queries, skip Empty topics and avoid unrelated notes and repeated reads. Scoped grep or glob, read offsets and limits, and relevant links can help narrow the search. If accounts conflict, explain both and ask which is current.
 
 Empty, Has notes, Linked notes, Missing and Unknown describe the start of this turn. Follow explicit targets and newer observations. Empty topics remain writable.
 

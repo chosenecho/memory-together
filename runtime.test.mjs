@@ -757,6 +757,11 @@ test('first assembly awaits snapshot capture, injects guidance + absolute direct
     description: DESC_V1,
     absent: [DESC_V2, BODY_V1, BODY_V2, CHILD_V1, CHILD_V2, 'interests/piano.md'],
   })
+  assert.match(textV1, /conversation and index to decide what to look up and when to stop/i)
+  assert.match(textV1, /check across topics as needed, including notes without summaries/i)
+  assert.match(textV1, /read only what the task requires/i)
+  assert.match(textV1, /if accounts conflict, explain both and ask which is current/i)
+  assert.doesNotMatch(textV1, /start with the index|single closest|topic first|do not search or read further|stop as soon as/i)
   assert.deepEqual(h.sandbox.pluginRoots(agent.session), [canonicalRoot(store)])
   assert.equal(h.sandbox.activePluginCount(agent.session), 1)
 
