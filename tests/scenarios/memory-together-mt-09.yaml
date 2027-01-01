@@ -3,7 +3,7 @@ level: L3
 title: MT-09 原生编辑跨越摘要与正文，纯正文和历史故障原文均不影响下轮
 plugins: [memory-together]
 covers: [MT-09, MT-10]
-preset: 传统模式
+preset: 标准模式
 memory_fixtures: [identity.md, values.md]
 steps:
   - say: 将办公状态改为到公司坐班。

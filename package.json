@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-together",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Keep track of preferences and projects across chats. Review, correct, or delete memories at any time.",
   "type": "module",
   "private": false,
@@ -72,10 +72,10 @@
   },
   "engines": {
     "node": ">=24",
-    "dsh": "0.4.1-alpha.1"
+    "dsh": "0.4.0-rc.2"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-atomic-write": "0.4.1-alpha.1"
+    "@deepseek-ai/dsh-atomic-write": "0.4.0-rc.2"
   },
   "license": "SEE LICENSE IN LICENSE",
   "repository": "github:ChosenEcho/memory-together",

@@ -3,7 +3,7 @@ level: L3
 title: 摘要跨会话更新、正文按需读取与选择性遗忘
 plugins: [memory-together]
 covers: [MT-02, MT-03, MT-04]
-preset: 传统模式
+preset: 标准模式
 steps:
   - say: 记录雾灯七号的备份日和原片位置。
     script:

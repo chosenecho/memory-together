@@ -16,7 +16,7 @@
 | 整库恢复提交失败回滚与重试 | regression（`failed whole restore rolls back current memory and keeps pre-restore history at every commit phase, then retry restores the manifest`）在 prepared/applying/displaced/applied 四阶段注入存储失败：恢复前变化已写入备份历史，当前库和未涉文件字节不变、缺失主题保持缺失、无残留 journal；重试后按清单精确还原 BOM/CRLF 原文并保留备份。product（`Property memory maintenance...`）在随机序列中同样核对恢复行为、恢复前备份和故障回滚。 | 恢复失败后改坏目标或兄弟文件、丢失恢复前备份、重试不按原文清单还原、留下半应用目录或 journal，或把缺失主题补空都会失败。 |
 | 多写入者并发与恢复/清空边界 | product P19 在两个真实运行时写入意图同时未完成时核对：单个写入者结束不解锁，清空、整库恢复和单文件恢复持续返回忙碌且不改变库与历史；两者都结束后单文件恢复只改目标、保留其他文件与工作区外文件、新增恢复前备份；随后清空删除当前内容与全部历史并保持开关。 | 任一写入者未结束时提前放行清空或恢复、单文件恢复联动其他文件、恢复前不备份、清空漏删内容/历史或误改开关与工作区外文件都会失败。 |
 | 可复现性质测试与变异样本 | product（`Property memory maintenance matches a seeded reference model and preserves untouched bytes and switch`）用默认种子 20261230，`TEST_SEED` 覆盖为十进制 uint32，伪随机序列覆盖写入、删除、快照去重、单文件/整库恢复、开关切换、清空和各阶段故障注入，以独立参考模型核对实际字节、未涉文件、快照清单与摘要。`npm run test:mutation` 在临时副本对 6 条单点变异校验正常对照与断言失败（`ERR_ASSERTION`）。 | 未涉文件字节变化、恢复/清空结果偏离参考模型、未变化仍新增快照、故障回滚或历史不一致、种子不可复现，或变异样本未按指定断言失败都会阻止通过。 |
-| 默认 PTC 逐请求工具集合与既有包含检查 | 隔离宿主 `memory-together-ptc` 的读取、写入和回读场景逐请求指定 `offered_only: [run_code]`，并保留包含检查、文件内容与程序内回读断言；`memory-together-standard` 保留原有包含判断。`tests/test_regressions.py` 用既有请求快照覆盖请求间差异、缺失/多出工具和缺请求，并用额外 `write` 反例定位请求。 | 同轮并集含 `run_code`、某次漏掉 `run_code`、或任何请求额外暴露顶层 `write` 都会使精确集合断言失败；未启用该断言的场景仍沿用包含判断。 |
+| 显式选择 PTC 后的 逐请求工具集合与既有包含检查 | 隔离宿主 `memory-together-ptc` 的读取、写入和回读场景逐请求指定 `offered_only: [run_code]`，并保留包含检查、文件内容与程序内回读断言；`memory-together-standard` 保留原有包含判断。`tests/test_regressions.py` 用既有请求快照覆盖请求间差异、缺失/多出工具和缺请求，并用额外 `write` 反例定位请求。 | 同轮并集含 `run_code`、某次漏掉 `run_code`、或任何请求额外暴露顶层 `write` 都会使精确集合断言失败；未启用该断言的场景仍沿用包含判断。 |
 
 ## PRD
 

@@ -109,7 +109,7 @@ class Session:
                   'mocked': self.mode == 'scripted', 'status': 'pass', 'reason': None, 'steps': [], 'pageerrors': []}
         self.out.mkdir(parents=True, exist_ok=True)
         model = ModelServer(self.cfg, self.mode)
-        result.update(preset=sc.get('preset', 'ptc'), platform='web')
+        result.update(preset=sc.get('preset', 'standard'), platform='web')
         host = Host(
             self.cfg,
             self.out / 'host',
@@ -191,21 +191,12 @@ class Session:
             raise StepFailed('host page did not reach a session with the default workspace')
 
     def _configure_preset(self, host):
-        preset = self.scenario.get('preset', '智能体模式')
-        if preset == '智能体模式':
-            return  # Exercise the unmodified Web default without a mode picker.
-        key = {'传统模式': 'standard', '聊天模式': 'chat', '极简模式': 'minimal', 'cordis': 'cordis'}[preset]
-        config = {'default': key, 'legacyEnabled': key in ('standard', 'cordis')}
+        preset = self.scenario.get('preset', '标准模式')
+        if preset == '标准模式':
+            return  # Exercise the unmodified RC.2 Web default.
+        key = {'PTC 模式': 'ptc', '聊天模式': 'chat', '极简模式': 'minimal', '创造模式': 'cordis'}[preset]
         with (host.profile / 'cordis.patch.yml').open('a', encoding='utf8') as patch:
-            patch.write('- id: agent-preset-registry\n  config: ' + json.dumps(config) + '\n')
-            if key == 'minimal':
-                # Keep the pinned host's plugin list, including the platform-specific !!js tags.
-                source = host.profile / 'node_modules/@deepseek-ai/dsh-web-app/presets/minimal.patch.yml'
-                _, marker, body = source.read_text('utf8').partition('      config:\n')
-                hidden = '        availability: hidden\n'
-                if not marker or body.count(hidden) != 1 or not body.startswith('        id: minimal\n'):
-                    raise StepFailed('review the pinned minimal declaration')
-                patch.write('- id: preset-minimal\n  config:\n' + body.replace(hidden, '') + '\n')
+            patch.write('- id: agent-preset-registry\n  config: ' + json.dumps({'default': key}) + '\n')
 
     def _step(self, page, host, model, index, step):
         start = time.monotonic()

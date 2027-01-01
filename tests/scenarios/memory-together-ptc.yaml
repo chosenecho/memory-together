@@ -3,7 +3,7 @@ level: L3
 title: Memory Together 在官方 PTC 模式通过程序内原生文件工具读取和更新记忆
 plugins: [memory-together]
 covers: [MT-08]
-# The default must come from Alpha's host configuration, not a selector or fixture override.
+preset: PTC 模式
 steps:
   - say: 请通过程序读取我的兴趣记忆文件。
     script:

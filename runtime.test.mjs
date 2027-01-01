@@ -1,7 +1,7 @@
 // Host-contract tests for the Memory Together runtime plugin.
 //
 // The real runtime, MemoryStore and SnapshotStore run against a temporary
-// DSH_HOME. A small fake of the Alpha Host mirrors the pieces the runtime
+// DSH_HOME. A small fake of the RC.2 Host mirrors the pieces the runtime
 // is allowed to use:
 //   - ctx.sandboxPolicy.resolve({ session }) and
 //     ctx.sandboxPolicy.registerWritableRoot(session, directory);

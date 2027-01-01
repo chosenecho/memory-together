@@ -3,7 +3,7 @@ level: L4
 title: PTC 真实模型通过程序内原生文件工具读取、更新并核对兴趣记忆
 plugins: [memory-together]
 covers: [MT-08]
-preset: 智能体模式
+preset: PTC 模式
 memory_fixtures: [interests.md]
 steps:
   - say: 我想把“每月最后一个周日去城南旧书市淘旧诗集”加入兴趣记忆。请保留原有的兴趣记录。

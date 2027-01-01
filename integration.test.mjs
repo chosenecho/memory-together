@@ -1038,7 +1038,7 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
   assert.equal(pkg.files.includes('integration.test.mjs'), false)
   assert.equal(pkg.files.includes('memory-tools.mjs'), false)
   assert.equal(pkg.files.includes('docs/product-design.md'), false, 'superseded product design must not enter the published package')
-  assert.equal(pkg.engines.dsh, '0.4.1-alpha.1')
+  assert.equal(pkg.engines.dsh, '0.4.0-rc.2')
   assert.deepEqual(pkg.peerDependencies, { '@deepseek-ai/dsh-atomic-write': pkg.engines.dsh })
 
   const clientSource = readFileSync(new URL('client.js', rootUrl), 'utf8')
@@ -1106,9 +1106,10 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
     assert.ok(standard.includes(label), `standard scenario should cover ${label}`)
   }
 
-  // chat / minimal: official personas stay intact without a chat
+  // chat / minimal / cordis: official personas stay intact without a chat
   // allowlist rewrite or any memory tool registration.
   const personaScenarios = [
+    ['memory-together-cordis.yaml', '创造模式', 'You help the user customize DeepSeek Harness itself.'],
     ['memory-together-chat.yaml', '聊天模式', '该助手为DeepSeek，由深度求索公司创造。'],
     ['memory-together-minimal.yaml', '极简模式', 'You are a helpful software engineer assistant.'],
   ]
@@ -1120,16 +1121,13 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
     assert.doesNotMatch(text, /^\s*offered:\s*\[.*memory/i, file)
   }
   assert.match(scenarios['memory-together-chat.yaml'], /^\s*offered: \[web_fetch\]$/m)
-  const alias = scenarios['memory-together-cordis.yaml']
-  assert.match(alias, /^preset: cordis$/m)
-  assert.ok(alias.includes('"You help the user customize DeepSeek Harness itself.": 0'))
-  assert.match(alias, /^\s*offered: \[read, write\]$/m)
+  assert.match(scenarios['memory-together-cordis.yaml'], /^\s*offered: \[read, write\]$/m)
 
   // ptc: native file tools are reached through the standard programmatic
-  // `tools` binding; Alpha omits them from the outer model tool list.
+  // `tools` binding; RC.2 omits them from the outer model tool list.
   const ptc = scenarios['memory-together-ptc.yaml']
   assert.match(ptc, /^covers: \[MT-08\]$/m)
-  assert.doesNotMatch(ptc, /^preset:/m, 'Alpha selects its PTC default without opening the legacy selector')
+  assert.match(ptc, /^preset: PTC 模式$/m)
   assert.match(ptc, /^\s*- tool: run_code$/m)
   const offered = [...ptc.matchAll(/^\s*offered:([^\n]*)\n((?:[ \t]+-[^\n]*\n?)*)/gm)]
   assert.equal(offered.length, 3)
@@ -1145,7 +1143,7 @@ test('bundle wiring and scripted host scenarios use native tools without legacy 
     assert.doesNotMatch(code, /Updated file|Piano practice notes\.|"Piano|Piano practice notes/, 'fixture cannot forge file content or native results')
   }
   assert.equal(ptc.includes('tools.memory_'), false)
-  assert.match(scenarios['memory-together-standard.yaml'], /^preset: 传统模式$/m)
+  assert.match(scenarios['memory-together-standard.yaml'], /^preset: 标准模式$/m)
 })
 
 test('M-B invalid persisted switch blocks startup context and grants until explicit recovery',async t=>{
